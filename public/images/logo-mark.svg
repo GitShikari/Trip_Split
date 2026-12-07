@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="10" y1="10" x2="110" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#312E81"/>
+    </linearGradient>
+    <linearGradient id="saffronGrad" x1="28" y1="24" x2="92" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="tealGrad" x1="36" y1="70" x2="92" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="104" height="104" rx="28" fill="url(#bgGrad)"/>
+  <!-- Multi-stop curved route line -->
+  <path d="M32 82 C 32 54, 86 64, 86 36" stroke="url(#saffronGrad)" stroke-width="7" stroke-linecap="round"/>
+  <!-- Split arc accent -->
+  <path d="M40 88 C 58 92, 74 86, 88 70" stroke="url(#tealGrad)" stroke-width="5.5" stroke-linecap="round" stroke-dasharray="10 7"/>
+  <!-- Stop Nodes -->
+  <circle cx="32" cy="82" r="10" fill="#FFFBF5" stroke="#EA580C" stroke-width="4"/>
+  <circle cx="60" cy="59" r="8.5" fill="#F97316" stroke="#FFFBF5" stroke-width="3.5"/>
+  <circle cx="86" cy="36" r="11" fill="#14B8A6" stroke="#FFFBF5" stroke-width="4"/>
+  <!-- Split balance diamond spark -->
+  <path d="M38 30 L41 37 L48 40 L41 43 L38 50 L35 43 L28 40 L35 37 Z" fill="#FDBA74"/>
+</svg>

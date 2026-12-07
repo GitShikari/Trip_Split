@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="640" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7ED"/>
+      <stop offset="55%" stop-color="#FFFBF5"/>
+      <stop offset="100%" stop-color="#EEF2FF"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="480" y1="50" x2="560" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="hills1" x1="0" y1="240" x2="640" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#312E81"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="hills2" x1="0" y1="280" x2="640" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#115E59"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="125%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1E1B4B" flood-opacity="0.12"/>
+    </filter>
+  </defs>
+  <rect width="640" height="420" rx="28" fill="url(#sky)"/>
+  <!-- Sun & decorative rings -->
+  <circle cx="515" cy="96" r="46" fill="url(#sun)" opacity="0.92"/>
+  <circle cx="515" cy="96" r="64" stroke="#FDBA74" stroke-width="2" stroke-dasharray="6 6" opacity="0.7"/>
+  <!-- Heritage Dome & Arch silhouettes -->
+  <path d="M90 285 L90 240 C90 220 115 205 130 192 C145 205 170 220 170 240 L170 285 Z" fill="#FED7AA"/>
+  <rect x="76" y="252" width="16" height="34" rx="4" fill="#FDBA74"/>
+  <rect x="168" y="252" width="16" height="34" rx="4" fill="#FDBA74"/>
+  <!-- Stylized hills -->
+  <path d="M0 305 Q 140 235, 310 285 T 640 265 L 640 420 L 0 420 Z" fill="url(#hills1)"/>
+  <path d="M0 335 Q 180 285, 360 330 T 640 315 L 640 420 L 0 420 Z" fill="url(#hills2)" opacity="0.88"/>
+  <!-- Winding multi-stop highway path -->
+  <path d="M72 352 C 165 340, 175 246, 286 248 C 392 250, 412 315, 558 286" stroke="#FFFBF5" stroke-width="10" stroke-linecap="round"/>
+  <path d="M72 352 C 165 340, 175 246, 286 248 C 392 250, 412 315, 558 286" stroke="#F97316" stroke-width="4" stroke-linecap="round" stroke-dasharray="10 8"/>
+  <!-- Route Stop Pins -->
+  <g>
+    <circle cx="72" cy="352" r="12" fill="#FFFBF5" stroke="#1E1B4B" stroke-width="4"/>
+    <circle cx="206" cy="264" r="11" fill="#F97316" stroke="#FFFBF5" stroke-width="3.5"/>
+    <circle cx="332" cy="254" r="10" fill="#F59E0B" stroke="#FFFBF5" stroke-width="3.5"/>
+    <circle cx="445" cy="298" r="10" fill="#14B8A6" stroke="#FFFBF5" stroke-width="3.5"/>
+    <circle cx="558" cy="286" r="12" fill="#0D9488" stroke="#FFFBF5" stroke-width="4"/>
+  </g>
+  <!-- Floating Frosted Trip Card 1 (Route & Mode) -->
+  <g filter="url(#cardShadow)">
+    <rect x="44" y="42" width="232" height="106" rx="18" fill="#FFFFFF"/>
+    <rect x="62" y="60" width="52" height="20" rx="10" fill="#EEF2FF"/>
+    <circle cx="74" cy="70" r="4" fill="#4F46E5"/>
+    <rect x="84" y="67" width="22" height="6" rx="3" fill="#4F46E5"/>
+    <rect x="62" y="92" width="146" height="10" rx="5" fill="#1E1B4B"/>
+    <rect x="62" y="112" width="194" height="8" rx="4" fill="#CBD5E1"/>
+    <circle cx="242" cy="74" r="16" fill="#FFF7ED"/>
+    <path d="M235 74 L240 79 L250 69" stroke="#EA580C" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- Floating Frosted Trip Card 2 (Minimal Settlement) -->
+  <g filter="url(#cardShadow)">
+    <rect x="342" y="122" width="248" height="114" rx="18" fill="#FFFFFF"/>
+    <circle cx="376" cy="156" r="15" fill="#F97316"/>
+    <circle cx="396" cy="156" r="15" fill="#4F46E5" stroke="#FFFFFF" stroke-width="2.5"/>
+    <circle cx="416" cy="156" r="15" fill="#0D9488" stroke="#FFFFFF" stroke-width="2.5"/>
+    <rect x="446" y="148" width="116" height="9" rx="4.5" fill="#1E1B4B"/>
+    <rect x="446" y="164" width="78" height="7" rx="3.5" fill="#94A3B8"/>
+    <rect x="362" y="188" width="132" height="24" rx="12" fill="#ECFDF5"/>
+    <path d="M374 200 L379 205 L388 195" stroke="#0D9488" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="396" y="197" width="84" height="7" rx="3.5" fill="#0D9488"/>
+    <rect x="506" y="188" width="64" height="24" rx="12" fill="#1E1B4B"/>
+    <rect x="518" y="197" width="40" height="7" rx="3.5" fill="#FDBA74"/>
+  </g>
+</svg>

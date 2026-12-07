@@ -10,7 +10,7 @@
 
 | Resource | Link |
 |---|---|
-| **Live Deployed Demo** | _(Updated upon live deployment)_ |
+| **Live Deployed Demo** | [https://trip-split-rust-nine.vercel.app](https://trip-split-rust-nine.vercel.app) |
 | **GitHub Repository** | [https://github.com/GitShikari/Trip_Split](https://github.com/GitShikari/Trip_Split) |
 
 > **Instant Evaluator Access:** Once running, open the app and click **Clone Fresh Demo Trip** for **`RAJ2026`** (active Rajasthan Trip matching the Section 9 reference scenario) or **`GOA2026`** (closed Goa & Gokarna trip showcasing mixed split types and an early leaver).

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { AuthProvider } from '@/components/auth/AuthProvider';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -32,7 +33,7 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen font-sans antialiased selection:bg-orange-200 selection:text-indigo-950">
-        {children}
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

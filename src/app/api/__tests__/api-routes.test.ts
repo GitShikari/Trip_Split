@@ -9,6 +9,11 @@ import { FinanceAuthorizationError, FinanceValidationError } from '@/lib/finance
 import { AppError } from '@/lib/repository';
 import { getActorMemberId, handleApiError } from '../_utils';
 import { GET as getHealth } from '../health/route';
+import { POST as signupRoute } from '../auth/signup/route';
+import { POST as loginRoute } from '../auth/login/route';
+import { POST as demoLoginRoute } from '../auth/demo/route';
+import { POST as logoutRoute } from '../auth/logout/route';
+import { GET as meRoute, PATCH as patchMeRoute } from '../auth/me/route';
 import { GET as listTrips, POST as createTripRoute } from '../trips/route';
 import { POST as joinTripRoute } from '../trips/join/route';
 import { GET as getTripRoute, PATCH as patchTripRoute } from '../trips/[tripId]/route';
@@ -100,6 +105,12 @@ afterEach(async () => {
   }
 });
 
+function extractSessionCookieHeader(res: Response): string {
+  const cookie = res.headers.get('set-cookie') ?? '';
+  const firstPart = cookie.split(';')[0] ?? '';
+  return firstPart;
+}
+
 describe('API error helpers & actor resolution', () => {
   it('maps AppError, Finance errors, ZodError, SyntaxError, and generic errors cleanly', async () => {
     const appRes = handleApiError(new AppError('Conflict error', 409));
@@ -178,20 +189,66 @@ describe('API route handlers end-to-end', () => {
     });
   });
 
-  it('GET/POST /api/trips, POST /api/trips/join, GET/PATCH /api/trips/[tripId], and GET /sync', async () => {
-    const listRes = await listTrips();
-    expect(listRes.status).toBe(200);
-    const listData = await listRes.json();
-    expect(listData.trips).toHaveLength(2);
+  it('GET/POST /api/trips, auth signup/login/me/logout, anti-impersonation, and GET /sync', async () => {
+    // Guest sees only the 2 demo trips
+    const guestListRes = await listTrips(makeReq('http://localhost/api/trips'));
+    expect(guestListRes.status).toBe(200);
+    const guestListData = await guestListRes.json();
+    expect(guestListData.trips).toHaveLength(2);
+
+    // Guest cannot create a real trip (401)
+    const unauthCreateRes = await createTripRoute(
+      makeReq('http://localhost/api/trips', {
+        method: 'POST',
+        body: {
+          name: 'Blocked Guest Trip',
+          origin: 'Kochi',
+          destination: 'Alleppey',
+          startDate: '2026-12-20',
+          endDate: '2026-12-24',
+          baseCurrency: 'INR',
+        },
+      })
+    );
+    expect(unauthCreateRes.status).toBe(401);
+
+    // Signup Vikram & Ananya
+    const vikramSignup = await signupRoute(
+      makeReq('http://localhost/api/auth/signup', {
+        method: 'POST',
+        body: {
+          fullName: 'Vikram Rao',
+          username: 'vikramrao',
+          password: 'Password123',
+          upiId: 'vikramrao@oksbi',
+        },
+      })
+    );
+    expect(vikramSignup.status).toBe(201);
+    const vikramCookie = extractSessionCookieHeader(vikramSignup);
+    expect(vikramCookie).toContain('tripsplit_session=');
+
+    const meVikram = await meRoute(
+      makeReq('http://localhost/api/auth/me', {
+        headers: { cookie: vikramCookie },
+      })
+    );
+    expect(meVikram.status).toBe(200);
+    expect((await meVikram.json()).user.username).toBe('vikramrao');
 
     const badJsonRes = await createTripRoute(
-      makeReq('http://localhost/api/trips', { method: 'POST', rawBody: '{not-json' })
+      makeReq('http://localhost/api/trips', {
+        method: 'POST',
+        rawBody: '{not-json',
+        headers: { cookie: vikramCookie },
+      })
     );
     expect(badJsonRes.status).toBe(400);
 
     const createRes = await createTripRoute(
       makeReq('http://localhost/api/trips', {
         method: 'POST',
+        headers: { cookie: vikramCookie },
         body: {
           name: 'Kerala Backwaters',
           origin: 'Kochi',
@@ -199,7 +256,6 @@ describe('API route handlers end-to-end', () => {
           startDate: '2026-12-20',
           endDate: '2026-12-24',
           baseCurrency: 'INR',
-          creatorName: 'Vikram',
           initialTravelMode: 'ferry',
         },
       })
@@ -207,26 +263,65 @@ describe('API route handlers end-to-end', () => {
     expect(createRes.status).toBe(201);
     const created = await createRes.json();
     expect(created.trip.name).toBe('Kerala Backwaters');
+    expect(created.trip.members[0].username).toBe('vikramrao');
+    expect(created.trip.members[0].upiId).toBe('vikramrao@oksbi');
     const tripId = created.trip.tripId as string;
     const adminId = created.trip.members[0].memberId as string;
 
-    const cloneRes = await createTripRoute(
+    // Guest clone creates a demo sandbox copy; logged-in clone creates a private real trip
+    const guestCloneRes = await createTripRoute(
       makeReq('http://localhost/api/trips', {
         method: 'POST',
         body: { cloneDemoSlug: 'rajasthan' },
       })
     );
-    expect(cloneRes.status).toBe(201);
-    const cloned = await cloneRes.json();
-    expect(cloned.trip.isDemo).toBe(false);
-    expect(cloned.trip.stops.length).toBe(5);
+    expect(guestCloneRes.status).toBe(201);
+    const guestCloned = await guestCloneRes.json();
+    expect(guestCloned.trip.isDemo).toBe(true);
+    expect(guestCloned.trip.stops.length).toBe(5);
 
-    const joinRes = await joinTripRoute(
+    // Unauthenticated join to a real trip is rejected with 401
+    const unauthJoinRes = await joinTripRoute(
       makeReq('http://localhost/api/trips/join', {
         method: 'POST',
         body: {
           joinCode: created.trip.joinCode,
-          name: 'Ananya',
+          name: 'Guest Intruder',
+        },
+      })
+    );
+    expect(unauthJoinRes.status).toBe(401);
+
+    const ananyaSignup = await signupRoute(
+      makeReq('http://localhost/api/auth/signup', {
+        method: 'POST',
+        body: {
+          fullName: 'Ananya Sen',
+          username: 'ananyasen',
+          password: 'Password123',
+        },
+      })
+    );
+    expect(ananyaSignup.status).toBe(201);
+    const ananyaCookie = extractSessionCookieHeader(ananyaSignup);
+
+    // Ananya updates her UPI ID via PATCH /api/auth/me
+    const upiUpdateRes = await patchMeRoute(
+      makeReq('http://localhost/api/auth/me', {
+        method: 'PATCH',
+        headers: { cookie: ananyaCookie },
+        body: { upiId: 'ananya@ybl' },
+      })
+    );
+    expect(upiUpdateRes.status).toBe(200);
+    expect((await upiUpdateRes.json()).user.upiId).toBe('ananya@ybl');
+
+    const joinRes = await joinTripRoute(
+      makeReq('http://localhost/api/trips/join', {
+        method: 'POST',
+        headers: { cookie: ananyaCookie },
+        body: {
+          joinCode: created.trip.joinCode,
           joinedAt: '2026-12-21',
         },
       })
@@ -234,8 +329,17 @@ describe('API route handlers end-to-end', () => {
     expect(joinRes.status).toBe(200);
     const joined = await joinRes.json();
     expect(joined.alreadyMember).toBe(false);
-    expect(joined.joinedMember.name).toBe('Ananya');
+    expect(joined.joinedMember.name).toBe('Ananya Sen');
+    expect(joined.joinedMember.upiId).toBe('ananya@ybl');
     const ananyaId = joined.joinedMember.memberId as string;
+
+    // Visibility scoping: Ananya sees Kerala Backwaters, guest does NOT
+    const ananyaList = await listTrips(
+      makeReq('http://localhost/api/trips', { headers: { cookie: ananyaCookie } })
+    );
+    expect(
+      (await ananyaList.json()).trips.some((t: { tripId: string }) => t.tripId === tripId)
+    ).toBe(true);
 
     const missingTripRes = await getTripRoute(
       makeReq('http://localhost/api/trips/does-not-exist'),
@@ -263,10 +367,21 @@ describe('API route handlers end-to-end', () => {
     });
     expect(syncSame.payload).toBeUndefined();
 
+    // Anti-impersonation: Ananya passing Admin's x-member-id is blocked with 403
+    const impersonatePatch = await patchTripRoute(
+      makeReq(`http://localhost/api/trips/${tripId}`, {
+        method: 'PATCH',
+        headers: { cookie: ananyaCookie, 'x-member-id': adminId },
+        body: { name: 'Impersonated' },
+      }),
+      { params: Promise.resolve({ tripId }) }
+    );
+    expect(impersonatePatch.status).toBe(403);
+
     const nonAdminPatch = await patchTripRoute(
       makeReq(`http://localhost/api/trips/${tripId}`, {
         method: 'PATCH',
-        headers: { 'x-member-id': ananyaId },
+        headers: { cookie: ananyaCookie, 'x-member-id': ananyaId },
         body: { name: 'Should Fail' },
       }),
       { params: Promise.resolve({ tripId }) }
@@ -276,7 +391,7 @@ describe('API route handlers end-to-end', () => {
     const adminPatch = await patchTripRoute(
       makeReq(`http://localhost/api/trips/${tripId}`, {
         method: 'PATCH',
-        headers: { 'x-member-id': adminId },
+        headers: { cookie: vikramCookie },
         body: { name: 'Kerala Backwaters Deluxe' },
       }),
       { params: Promise.resolve({ tripId }) }
@@ -294,6 +409,28 @@ describe('API route handlers end-to-end', () => {
     expect(syncChanged.changed).toBe(true);
     expect(syncChanged.revision).toBe(revBeforePatch + 1);
     expect(syncChanged.payload.trip.name).toBe('Kerala Backwaters Deluxe');
+
+    // Demo login, login, and logout smoke test
+    const demoRes = await demoLoginRoute(
+      makeReq('http://localhost/api/auth/demo', {
+        method: 'POST',
+        body: { username: 'aman' },
+      })
+    );
+    expect(demoRes.status).toBe(200);
+    expect((await demoRes.json()).user.username).toBe('aman');
+
+    const loginRes = await loginRoute(
+      makeReq('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: { username: 'vikramrao', password: 'Password123' },
+      })
+    );
+    expect(loginRes.status).toBe(200);
+
+    const logoutRes = await logoutRoute();
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get('set-cookie')).toContain('Max-Age=0');
   });
 
   it('handles members, stops, expenses (closed check + auth), settlements, and suggestions', async () => {
@@ -469,15 +606,61 @@ describe('API route handlers end-to-end', () => {
     );
     expect(deleteExpRes.status).toBe(200);
 
-    // Settlements toggle
-    const transferKey = afterAddExp.analytics.settlements[0].key as string;
+    // Two-party settlement on Rajasthan demo: debtor marks paid (in_review), recipient confirms (settled)
+    const firstTransfer = afterAddExp.analytics.settlements[0];
+    const transferKey = firstTransfer.key as string;
+    const debtorId = firstTransfer.fromMemberId as string;
+    const creditorId = firstTransfer.toMemberId as string;
+
+    const inReviewRes = await postSettlementRoute(
+      makeReq(`http://localhost/api/trips/${tripId}/settlements`, {
+        method: 'POST',
+        body: {
+          actorMemberId: debtorId,
+          transferKey,
+          action: 'mark_paid',
+        },
+      }),
+      { params: Promise.resolve({ tripId }) }
+    );
+    expect(inReviewRes.status).toBe(200);
+    const inReviewData = await inReviewRes.json();
+    expect(inReviewData.trip.inReviewTransferKeys).toContain(transferKey);
+    expect(inReviewData.analytics.settlements[0].status).toBe('in_review');
+
+    // Debtor cannot self-confirm receipt
+    const selfConfirmRes = await postSettlementRoute(
+      makeReq(`http://localhost/api/trips/${tripId}/settlements`, {
+        method: 'POST',
+        body: {
+          actorMemberId: debtorId,
+          transferKey,
+          action: 'confirm_received',
+        },
+      }),
+      { params: Promise.resolve({ tripId }) }
+    );
+    expect(selfConfirmRes.status).toBe(403);
+
+    // Debtor cannot leave while in_review
+    const blockedLeaveRes = await patchMemberRoute(
+      makeReq(`http://localhost/api/trips/${tripId}/members/${debtorId}`, {
+        method: 'PATCH',
+        headers: { 'x-member-id': debtorId },
+        body: { leftAt: '2026-12-14', isActive: false },
+      }),
+      { params: Promise.resolve({ tripId, memberId: debtorId }) }
+    );
+    expect(blockedLeaveRes.status).toBe(400);
+
+    // Creditor confirms receipt -> settled!
     const settleRes = await postSettlementRoute(
       makeReq(`http://localhost/api/trips/${tripId}/settlements`, {
         method: 'POST',
         body: {
-          actorMemberId: amanId,
+          actorMemberId: creditorId,
           transferKey,
-          isPaid: true,
+          action: 'confirm_received',
         },
       }),
       { params: Promise.resolve({ tripId }) }
@@ -485,6 +668,7 @@ describe('API route handlers end-to-end', () => {
     expect(settleRes.status).toBe(200);
     const settledData = await settleRes.json();
     expect(settledData.trip.settledTransferKeys).toContain(transferKey);
+    expect(settledData.analytics.settlements[0].status).toBe('settled');
 
     // Suggestions GET
     const badSug = await getSuggestionsRoute(

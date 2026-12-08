@@ -409,7 +409,9 @@ export function countRawPairwiseDebts(expenses: ExpenseItem[]): number {
 
 function settleGroupGreedy(
   group: MemberBalanceSummary[],
-  settledSet: Set<string>
+  settledSet: Set<string>,
+  inReviewSet: Set<string>,
+  upiIdByMemberId?: Map<string, string | null>
 ): SettlementTransfer[] {
   const debtors: Array<{ member: MemberBalanceSummary; amount: number }> = [];
   const creditors: Array<{ member: MemberBalanceSummary; amount: number }> = [];
@@ -443,14 +445,23 @@ function settleGroupGreedy(
     if (amountMinor <= 0) break;
 
     const key = `${debtor.member.memberId}->${creditor.member.memberId}:${amountMinor}`;
+    const isSettled = settledSet.has(key);
+    const status = isSettled
+      ? 'settled'
+      : inReviewSet.has(key)
+        ? 'in_review'
+        : 'pending';
+
     transfers.push({
       key,
       fromMemberId: debtor.member.memberId,
       fromName: debtor.member.memberName,
       toMemberId: creditor.member.memberId,
       toName: creditor.member.memberName,
+      toUpiId: upiIdByMemberId?.get(creditor.member.memberId) ?? null,
       amountMinor,
-      isPaid: settledSet.has(key),
+      status,
+      isPaid: isSettled,
     });
 
     debtor.amount -= amountMinor;
@@ -471,7 +482,9 @@ function settleGroupGreedy(
  */
 export function simplifyDebts(
   memberBalances: MemberBalanceSummary[],
-  settledTransferKeys?: string[]
+  settledTransferKeys?: string[],
+  inReviewTransferKeys?: string[],
+  upiIdByMemberId?: Map<string, string | null>
 ): SettlementTransfer[] {
   const nonZero = memberBalances.filter((m) => m.netMinor !== 0);
   if (nonZero.length === 0) {
@@ -479,6 +492,7 @@ export function simplifyDebts(
   }
 
   const settledSet = new Set(settledTransferKeys ?? []);
+  const inReviewSet = new Set(inReviewTransferKeys ?? []);
   const m = nonZero.length;
   const totalNet = nonZero.reduce((sum, item) => sum + item.netMinor, 0);
 
@@ -537,11 +551,11 @@ export function simplifyDebts(
           componentMembers.push(nonZero[i]);
         }
       }
-      transfers.push(...settleGroupGreedy(componentMembers, settledSet));
+      transfers.push(...settleGroupGreedy(componentMembers, settledSet, inReviewSet, upiIdByMemberId));
       remainingMask ^= componentMask;
     }
   } else {
-    transfers = settleGroupGreedy(nonZero, settledSet);
+    transfers = settleGroupGreedy(nonZero, settledSet, inReviewSet, upiIdByMemberId);
   }
 
   transfers.sort((a, b) => {
@@ -653,7 +667,15 @@ export function computeTripAnalytics(
   });
 
   const rawPairwiseDebtCount = countRawPairwiseDebts(expenses);
-  const settlements = simplifyDebts(memberBalances, trip.settledTransferKeys);
+  const upiMap = new Map<string, string | null>(
+    trip.members.map((m) => [m.memberId, m.upiId ?? null])
+  );
+  const settlements = simplifyDebts(
+    memberBalances,
+    trip.settledTransferKeys,
+    trip.inReviewTransferKeys,
+    upiMap
+  );
 
   return {
     totalTripCostMinor,

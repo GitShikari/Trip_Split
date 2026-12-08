@@ -8,12 +8,16 @@ import {
   ArrowRight,
   Calendar,
   CheckCircle2,
+  Lock,
+  LogIn,
   MapPin,
   Shield,
   UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { UserMenu } from '@/components/auth/UserMenu';
 import { formatDisplayDate, getTripDayInfo } from '@/lib/export';
 import { rememberRecentTrip, setStoredMemberId } from '@/lib/session';
 import type { TripHydratedPayload, TripMember } from '@/types/trip';
@@ -37,6 +41,7 @@ export default function JoinTripPage() {
   const params = useParams<{ code: string }>();
   const router = useRouter();
   const code = decodeURIComponent(params.code || '').trim();
+  const { user, openAuthModal } = useAuth();
 
   const [payload, setPayload] = useState<TripHydratedPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,6 +51,11 @@ export default function JoinTripPage() {
   const [joinedAt, setJoinedAt] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const existingMember = useMemo(() => {
+    if (!payload || !user) return null;
+    return payload.trip.members.find((m) => m.userId === user.userId) ?? null;
+  }, [payload, user]);
 
   useEffect(() => {
     let active = true;
@@ -87,7 +97,18 @@ export default function JoinTripPage() {
 
   const handleJoinNew = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payload || !name.trim()) return;
+    if (!payload) return;
+    if (!payload.trip.isDemo && !user) {
+      openAuthModal({
+        tab: 'signup',
+        title: 'Sign in or create an account to join',
+        subtitle:
+          'Real trips bind your full name, @username, and receiving UPI ID to your member profile.',
+      });
+      return;
+    }
+    const effectiveName = user ? user.fullName : name.trim();
+    if (!effectiveName) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -96,7 +117,7 @@ export default function JoinTripPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           joinCode: payload.trip.joinCode,
-          name: name.trim(),
+          name: effectiveName,
           joinedAt,
         }),
       });
@@ -158,13 +179,16 @@ export default function JoinTripPage() {
             <img src="/images/logo-mark.svg" alt="TripSplit" className="h-8 w-8 rounded-lg" />
             <span>TripSplit</span>
           </Link>
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-indigo-950"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            All Trips
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-indigo-950"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All Trips
+            </Link>
+            <UserMenu compact />
+          </div>
         </div>
       </header>
 
@@ -245,133 +269,254 @@ export default function JoinTripPage() {
             </section>
 
             {/* Join / Reclaim Grid */}
-            <div className="grid gap-6 md:grid-cols-12">
-              <section className="md:col-span-7 rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">
-                <h2 className="text-lg font-bold text-indigo-950 flex items-center gap-2">
-                  <UserPlus className="h-5 w-5 text-orange-600" />
-                  Join as a New Trip Member
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Your exact join timestamp is logged automatically. Any group expenses dated before your join date will exclude you by default.
-                </p>
-
-                <form onSubmit={handleJoinNew} className="mt-5 space-y-4">
-                  {submitError && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-                      {submitError}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Your Name *
-                    </label>
-                    <input
-                      required
-                      minLength={1}
-                      maxLength={60}
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g., Neha"
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-                    />
+            {!payload.trip.isDemo && !user ? (
+              <section className="rounded-3xl border border-indigo-200 bg-white p-7 shadow-soft">
+                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="max-w-xl">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 text-xs font-semibold text-indigo-800">
+                      <Lock className="h-3.5 w-3.5" />
+                      Authenticated Member Invite
+                    </span>
+                    <h2 className="mt-3 text-xl font-bold text-indigo-950">
+                      Log In or Sign Up to Join This Trip
+                    </h2>
+                    <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                      Real trips bind your full name, <span className="font-mono font-semibold">@username</span>,
+                      and optional receiving UPI ID to your member profile so expenses, reviews,
+                      and debt clearance stay protected.
+                    </p>
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Joining From Date / Trip Day
-                    </label>
-                    <input
-                      type="date"
-                      value={joinedAt}
-                      onChange={(e) => setJoinedAt(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
-                    />
-                    {tripDays.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {tripDays.slice(0, 10).map((d) => (
-                          <button
-                            key={d.date}
-                            type="button"
-                            onClick={() => setJoinedAt(d.date)}
-                            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                              joinedAt === d.date
-                                ? 'bg-indigo-950 text-white'
-                                : 'bg-slate-100 text-slate-700 hover:bg-orange-100 hover:text-orange-800'
-                            }`}
-                          >
-                            {d.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {joinedAt && (
-                      <p className="mt-1.5 text-[11px] font-medium text-teal-700">
-                        Effective from {getTripDayInfo(joinedAt, payload.trip.startDate).label} (
-                        {formatDisplayDate(joinedAt)})
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={submitting || !name.trim()}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-orange-500 disabled:opacity-60 transition-colors"
-                  >
-                    {submitting ? 'Joining Trip...' : 'Join Trip & Open Workspace'}
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </form>
-              </section>
-
-              <section className="md:col-span-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">
-                <h2 className="text-lg font-bold text-indigo-950 flex items-center gap-2">
-                  <UserCheck className="h-5 w-5 text-teal-600" />
-                  Already in Group?
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Select your profile to continue from this device.
-                </p>
-
-                <div className="mt-4 space-y-2.5">
-                  {payload.trip.members.map((member) => (
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                     <button
-                      key={member.memberId}
                       type="button"
-                      disabled={submitting}
-                      onClick={() => handleReclaimMember(member)}
-                      className="w-full flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-left hover:border-indigo-300 hover:bg-indigo-50/50 transition-all"
+                      onClick={() =>
+                        openAuthModal({
+                          tab: 'signup',
+                          title: `Create an account to join ${payload.trip.name}`,
+                          subtitle: 'Your full name, @username, and optional UPI ID will be linked.',
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-orange-500 transition-colors"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                          style={{ backgroundColor: member.avatarColor }}
-                        >
-                          {member.name.slice(0, 2).toUpperCase()}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-sm font-bold text-indigo-950">
-                              {member.name}
-                            </span>
-                            {member.role === 'admin' && (
-                              <Shield className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-500">
-                            Joined {getTripDayInfo(member.joinedAt, payload.trip.startDate).label}
-                            {member.leftAt
-                              ? ` · Left ${getTripDayInfo(member.leftAt, payload.trip.startDate).label}`
-                              : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                      <UserPlus className="h-4 w-4" />
+                      Create Account
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAuthModal({
+                          tab: 'login',
+                          title: `Log in to join ${payload.trip.name}`,
+                          subtitle: 'Use your @username and password to enter this trip.',
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                    >
+                      <LogIn className="h-4 w-4" />
+                      Log In
+                    </button>
+                  </div>
                 </div>
               </section>
-            </div>
+            ) : user && existingMember ? (
+              <section className="rounded-3xl border border-teal-200 bg-white p-7 shadow-soft">
+                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-100 px-3 py-1 text-xs font-semibold text-teal-800">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Already a Member
+                    </span>
+                    <h2 className="mt-3 text-xl font-bold text-indigo-950">
+                      You are already in this trip!
+                    </h2>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                      <span
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-xs font-bold text-white"
+                        style={{ backgroundColor: existingMember.avatarColor }}
+                      >
+                        {existingMember.name.slice(0, 2).toUpperCase()}
+                      </span>
+                      <span className="font-bold text-indigo-950">{existingMember.name}</span>
+                      <span className="font-mono text-xs text-slate-500">@{user.username}</span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          existingMember.role === 'admin'
+                            ? 'bg-indigo-950 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {existingMember.role === 'admin' ? 'Trip Admin' : 'Member'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoredMemberId(payload.trip.tripId, existingMember.memberId);
+                      rememberRecentTrip(payload.trip.tripId);
+                      router.push(`/trips/${payload.trip.tripId}`);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-950 px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-900 transition-colors shrink-0"
+                  >
+                    Open Trip Workspace
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <div className="grid gap-6 md:grid-cols-12">
+                <section
+                  className={`${
+                    payload.trip.isDemo ? 'md:col-span-7' : 'md:col-span-12'
+                  } rounded-3xl border border-slate-200 bg-white p-6 shadow-soft`}
+                >
+                  <h2 className="text-lg font-bold text-indigo-950 flex items-center gap-2">
+                    <UserPlus className="h-5 w-5 text-orange-600" />
+                    Join as a New Trip Member
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    Your exact join timestamp is logged automatically. Any group expenses dated before your join date will exclude you by default.
+                  </p>
+
+                  <form onSubmit={handleJoinNew} className="mt-5 space-y-4">
+                    {submitError && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                        {submitError}
+                      </div>
+                    )}
+
+                    {user ? (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Signed-In Member Profile
+                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-sm">
+                          <span className="font-semibold text-indigo-950">
+                            Joining as {user.fullName}{' '}
+                            <span className="font-mono text-xs font-medium text-indigo-700">
+                              @{user.username}
+                            </span>
+                          </span>
+                          <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
+                            Verified Account
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Your Name *
+                        </label>
+                        <input
+                          required
+                          minLength={1}
+                          maxLength={60}
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          placeholder="e.g., Neha"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Joining From Date / Trip Day
+                      </label>
+                      <input
+                        type="date"
+                        value={joinedAt}
+                        onChange={(e) => setJoinedAt(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
+                      />
+                      {tripDays.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {tripDays.slice(0, 10).map((d) => (
+                            <button
+                              key={d.date}
+                              type="button"
+                              onClick={() => setJoinedAt(d.date)}
+                              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                                joinedAt === d.date
+                                  ? 'bg-indigo-950 text-white'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-orange-100 hover:text-orange-800'
+                              }`}
+                            >
+                              {d.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {joinedAt && (
+                        <p className="mt-1.5 text-[11px] font-medium text-teal-700">
+                          Effective from {getTripDayInfo(joinedAt, payload.trip.startDate).label} (
+                          {formatDisplayDate(joinedAt)})
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={submitting || (!user && !name.trim())}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-orange-500 disabled:opacity-60 transition-colors"
+                    >
+                      {submitting ? 'Joining Trip...' : 'Join Trip & Open Workspace'}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </form>
+                </section>
+
+                {payload.trip.isDemo && (
+                  <section className="md:col-span-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">
+                    <h2 className="text-lg font-bold text-indigo-950 flex items-center gap-2">
+                      <UserCheck className="h-5 w-5 text-teal-600" />
+                      Already in Group?
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Demo Sandbox: select a traveler profile to explore from this device.
+                    </p>
+
+                    <div className="mt-4 space-y-2.5">
+                      {payload.trip.members.map((member) => (
+                        <button
+                          key={member.memberId}
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleReclaimMember(member)}
+                          className="w-full flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-left hover:border-indigo-300 hover:bg-indigo-50/50 transition-all"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                              style={{ backgroundColor: member.avatarColor }}
+                            >
+                              {member.name.slice(0, 2).toUpperCase()}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-sm font-bold text-indigo-950">
+                                  {member.name}
+                                </span>
+                                {member.role === 'admin' && (
+                                  <Shield className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                Joined {getTripDayInfo(member.joinedAt, payload.trip.startDate).label}
+                                {member.leftAt
+                                  ? ` · Left ${getTripDayInfo(member.leftAt, payload.trip.startDate).label}`
+                                  : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>

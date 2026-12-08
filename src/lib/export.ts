@@ -53,14 +53,17 @@ export function buildUpiDeepLink(params: {
   amountMajor: number;
   currency: SupportedCurrency;
   note: string;
-  payeeUpiId?: string;
+  payeeUpiId?: string | null;
 }): string | null {
   const { payeeName, amountMajor, currency, note, payeeUpiId } = params;
   if (currency !== 'INR' || amountMajor <= 0) {
     return null;
   }
 
-  const upiId = payeeUpiId && payeeUpiId.trim() !== '' ? payeeUpiId.trim() : 'tripsplit@upi';
+  const upiId = payeeUpiId ? payeeUpiId.trim() : '';
+  if (!upiId) {
+    return null;
+  }
   const amountStr = amountMajor.toFixed(2);
 
   return `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(payeeName)}&am=${amountStr}&cu=INR&tn=${encodeURIComponent(note)}`;
@@ -98,11 +101,13 @@ export function buildWhatsAppSettlementSummary(
     lines.push(`✨ All settled up! No transfers pending.`);
   } else {
     analytics.settlements.forEach((st) => {
-      const isSettled = trip.settledTransferKeys && trip.settledTransferKeys.includes(st.key);
-      const checkMark = isSettled ? '✅ ' : '';
+      const isSettled = st.status === 'settled' || Boolean(trip.settledTransferKeys?.includes(st.key));
+      const isInReview = !isSettled && (st.status === 'in_review' || Boolean(trip.inReviewTransferKeys?.includes(st.key)));
+      const prefix = isSettled ? '✅ ' : isInReview ? '⏳ ' : '';
+      const suffix = isInReview ? ' _(In Review)_' : '';
       const strikeStart = isSettled ? '~' : '';
       const strikeEnd = isSettled ? '~' : '';
-      lines.push(`${checkMark}${strikeStart}*${st.fromName}* pays *${st.toName}* : ${formatAmount(st.amountMinor)}${strikeEnd}`);
+      lines.push(`${prefix}${strikeStart}*${st.fromName}* pays *${st.toName}* : ${formatAmount(st.amountMinor)}${strikeEnd}${suffix}`);
     });
   }
 

@@ -1,6 +1,65 @@
-import { ActivityItem, ExpenseItem, TripRecord } from '../types/trip';
+import { ActivityItem, ExpenseItem, StoredUserRecord, TripRecord } from '../types/trip';
+import { hashPassword } from './auth';
+
+export const DEMO_USER_PASSWORD = 'Demo@2026';
+
+let cachedDemoUsers: StoredUserRecord[] | null = null;
+
+/**
+ * Returns the 4 pre-seeded evaluator demo accounts linked to `trip-rajasthan-demo`.
+ */
+export function buildDemoUsersData(): StoredUserRecord[] {
+  if (cachedDemoUsers) {
+    return structuredClone(cachedDemoUsers);
+  }
+  const sharedHash = hashPassword(DEMO_USER_PASSWORD);
+  cachedDemoUsers = [
+    {
+      userId: 'user-demo-aman',
+      fullName: 'Aman Sharma',
+      username: 'aman',
+      passwordHash: sharedHash,
+      avatarColor: '#EA580C',
+      upiId: 'aman.sharma@oksbi',
+      isDemoAccount: true,
+      createdAt: '2026-12-10T06:00:00.000Z',
+    },
+    {
+      userId: 'user-demo-riya',
+      fullName: 'Riya Verma',
+      username: 'riya',
+      passwordHash: sharedHash,
+      avatarColor: '#4F46E5',
+      upiId: 'riya.verma@okaxis',
+      isDemoAccount: true,
+      createdAt: '2026-12-10T06:15:00.000Z',
+    },
+    {
+      userId: 'user-demo-karan',
+      fullName: 'Karan Mehta',
+      username: 'karan',
+      passwordHash: sharedHash,
+      avatarColor: '#0D9488',
+      upiId: 'karan.mehta@ybl',
+      isDemoAccount: true,
+      createdAt: '2026-12-10T06:25:00.000Z',
+    },
+    {
+      userId: 'user-demo-neha',
+      fullName: 'Neha Kapoor',
+      username: 'neha',
+      passwordHash: sharedHash,
+      avatarColor: '#D97706',
+      upiId: 'neha.kapoor@okhdfcbank',
+      isDemoAccount: true,
+      createdAt: '2026-12-13T09:10:00.000Z',
+    },
+  ];
+  return structuredClone(cachedDemoUsers);
+}
 
 export interface SeedDataset {
+  users: StoredUserRecord[];
   trips: TripRecord[];
   expenses: ExpenseItem[];
   activities: ActivityItem[];
@@ -29,6 +88,9 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-raj-aman',
         name: 'Aman',
+        userId: 'user-demo-aman',
+        username: 'aman',
+        upiId: 'aman.sharma@oksbi',
         avatarColor: '#EA580C',
         role: 'admin',
         systemJoinedAt: '2026-12-10T06:00:00.000Z',
@@ -39,6 +101,9 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-raj-riya',
         name: 'Riya',
+        userId: 'user-demo-riya',
+        username: 'riya',
+        upiId: 'riya.verma@okaxis',
         avatarColor: '#4F46E5',
         role: 'member',
         systemJoinedAt: '2026-12-10T06:15:00.000Z',
@@ -49,6 +114,9 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-raj-karan',
         name: 'Karan',
+        userId: 'user-demo-karan',
+        username: 'karan',
+        upiId: 'karan.mehta@ybl',
         avatarColor: '#0D9488',
         role: 'member',
         systemJoinedAt: '2026-12-10T06:25:00.000Z',
@@ -59,6 +127,9 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-raj-neha',
         name: 'Neha',
+        userId: 'user-demo-neha',
+        username: 'neha',
+        upiId: 'neha.kapoor@okhdfcbank',
         avatarColor: '#D97706',
         role: 'member',
         systemJoinedAt: '2026-12-13T09:10:00.000Z',
@@ -145,6 +216,7 @@ export function buildDemoTripsData(): SeedDataset {
       },
     ],
     settledTransferKeys: [],
+    inReviewTransferKeys: [],
     createdAt: '2026-12-10T06:00:00.000Z',
     updatedAt: '2026-12-13T17:30:00.000Z',
     closedAt: null,
@@ -303,6 +375,7 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-goa-vikram',
         name: 'Vikram',
+        upiId: 'vikram@oksbi',
         avatarColor: '#4F46E5',
         role: 'admin',
         systemJoinedAt: '2026-11-20T05:30:00.000Z',
@@ -313,6 +386,7 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-goa-ananya',
         name: 'Ananya',
+        upiId: 'ananya@okaxis',
         avatarColor: '#EA580C',
         role: 'member',
         systemJoinedAt: '2026-11-20T05:45:00.000Z',
@@ -323,6 +397,7 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-goa-dev',
         name: 'Dev',
+        upiId: 'dev@ybl',
         avatarColor: '#0D9488',
         role: 'member',
         systemJoinedAt: '2026-11-20T06:00:00.000Z',
@@ -333,6 +408,7 @@ export function buildDemoTripsData(): SeedDataset {
       {
         memberId: 'mem-goa-meera',
         name: 'Meera',
+        upiId: 'meera@okicici',
         avatarColor: '#D97706',
         role: 'member',
         systemJoinedAt: '2026-11-20T06:10:00.000Z',
@@ -404,6 +480,7 @@ export function buildDemoTripsData(): SeedDataset {
       },
     ],
     settledTransferKeys: [],
+    inReviewTransferKeys: [],
     createdAt: '2026-11-20T05:30:00.000Z',
     updatedAt: '2026-11-24T20:00:00.000Z',
     closedAt: '2026-11-24T20:00:00.000Z',
@@ -636,6 +713,7 @@ export function buildDemoTripsData(): SeedDataset {
   ];
 
   return {
+    users: buildDemoUsersData(),
     trips: [rajasthanTrip, goaTrip],
     expenses: [...rajasthanExpenses, ...goaExpenses],
     activities: [...rajasthanActivities, ...goaActivities],

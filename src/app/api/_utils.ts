@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ZodError } from 'zod';
+import { extractSessionToken, verifySessionToken } from '@/lib/auth';
 import { FinanceAuthorizationError, FinanceValidationError } from '@/lib/finance';
-import { AppError, getTripSyncState } from '@/lib/repository';
+import {
+  AppError,
+  getTripHydrated,
+  getTripSyncState,
+  getUserById,
+} from '@/lib/repository';
+import type { AuthUser } from '@/types/trip';
 
 function sanitizeErrorMessage(message: string): string {
   return message
@@ -167,6 +174,82 @@ export function withActorMemberId(
     ...body,
     actorMemberId,
   };
+}
+
+/**
+ * Resolves the signed-in user from the HttpOnly session cookie, confirming the
+ * user still exists in persistence. Returns null when unauthenticated.
+ */
+export async function getOptionalAuthUser(
+  req: NextRequest
+): Promise<AuthUser | null> {
+  const token = extractSessionToken(req);
+  if (!token) return null;
+  const claims = verifySessionToken(token);
+  if (!claims) return null;
+
+  const dbUser = await getUserById(claims.userId);
+  return dbUser ?? null;
+}
+
+/**
+ * Requires an authenticated user session, throwing HTTP 401 otherwise.
+ */
+export async function requireAuthUser(req: NextRequest): Promise<AuthUser> {
+  const user = await getOptionalAuthUser(req);
+  if (!user) {
+    throw new AppError('Authentication required. Please log in or sign up.', 401);
+  }
+  return user;
+}
+
+/**
+ * Resolves and authorizes the acting `memberId` for a trip mutation:
+ * - On real trips (`!trip.isDemo`): requires login (`401`), requires membership (`403`),
+ *   and prevents impersonating another member (`403`).
+ * - On demo trips (`trip.isDemo`): allows Demo Sandbox switching via explicit
+ *   `actorMemberId`, or falls back to the signed-in demo member.
+ */
+export async function resolveAuthorizedTripActor(
+  req: NextRequest,
+  tripId: string,
+  body?: Record<string, unknown> | null
+): Promise<string> {
+  const hydrated = await getTripHydrated(tripId);
+  if (!hydrated) {
+    throw new AppError('Trip not found', 404);
+  }
+
+  const requestedActorId = getActorMemberId(req, body);
+  const user = await getOptionalAuthUser(req);
+
+  if (!hydrated.trip.isDemo) {
+    if (!user) {
+      throw new AppError('Authentication required. Please log in or sign up.', 401);
+    }
+    const boundMember = hydrated.trip.members.find(
+      (m) => m.userId === user.userId
+    );
+    if (!boundMember) {
+      throw new AppError('You must join this trip before making changes.', 403);
+    }
+    if (requestedActorId && requestedActorId !== boundMember.memberId) {
+      throw new AppError(
+        'Cannot impersonate or act on behalf of another trip member.',
+        403
+      );
+    }
+    return boundMember.memberId;
+  }
+
+  if (requestedActorId) {
+    return requestedActorId;
+  }
+  if (user) {
+    const matched = hydrated.trip.members.find((m) => m.userId === user.userId);
+    if (matched) return matched.memberId;
+  }
+  throw new AppError('actorMemberId is required', 400);
 }
 
 /**

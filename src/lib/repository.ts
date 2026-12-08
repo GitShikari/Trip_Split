@@ -5,13 +5,19 @@ import { z } from 'zod';
 import {
   ActivityItem,
   ActivityType,
+  AuthUser,
   CreateExpenseSchema,
   CreateStopSchema,
   CreateTripSchema,
+  DemoLoginSchema,
   ExpenseItem,
   JoinTripSchema,
+  LoginSchema,
   ReorderStopsSchema,
   RouteStop,
+  SettlementAction,
+  SignupSchema,
+  StoredUserRecord,
   TRAVEL_MODE_META,
   ToggleSettlementSchema,
   TravelMode,
@@ -22,9 +28,11 @@ import {
   TripSummaryCard,
   UpdateExpenseSchema,
   UpdateMemberSchema,
+  UpdateProfileSchema,
   UpdateStopSchema,
   UpdateTripSchema,
 } from '../types/trip';
+import { hashPassword, verifyPassword } from './auth';
 import { connectToMongo, isMongoConfigured } from './db';
 import { lookupOfflineCoords } from './destinations';
 import {
@@ -35,7 +43,8 @@ import {
 import { ActivityModel } from './models/Activity';
 import { ExpenseModel } from './models/Expense';
 import { TripModel } from './models/Trip';
-import { buildDemoTripsData } from './seed';
+import { UserModel } from './models/User';
+import { buildDemoTripsData, buildDemoUsersData } from './seed';
 
 export class AppError extends Error {
   statusCode: number;
@@ -49,6 +58,7 @@ export class AppError extends Error {
 }
 
 interface LocalDbState {
+  users: StoredUserRecord[];
   trips: TripRecord[];
   expenses: ExpenseItem[];
   activities: ActivityItem[];
@@ -147,10 +157,11 @@ async function readLocalDb(): Promise<LocalDbState> {
   try {
     const raw = await fs.readFile(dbPath, 'utf8');
     if (!raw.trim()) {
-      return { trips: [], expenses: [], activities: [] };
+      return { users: [], trips: [], expenses: [], activities: [] };
     }
     const parsed = JSON.parse(raw) as Partial<LocalDbState>;
     return {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
       trips: Array.isArray(parsed.trips) ? parsed.trips : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       activities: Array.isArray(parsed.activities) ? parsed.activities : [],
@@ -158,7 +169,7 @@ async function readLocalDb(): Promise<LocalDbState> {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
-      return { trips: [], expenses: [], activities: [] };
+      return { users: [], trips: [], expenses: [], activities: [] };
     }
     throw err;
   }
@@ -366,6 +377,7 @@ async function mongoMutateTripWithRetry(
           members: updatedTrip.members,
           stops: updatedTrip.stops,
           settledTransferKeys: updatedTrip.settledTransferKeys,
+          inReviewTransferKeys: updatedTrip.inReviewTransferKeys ?? [],
           updatedAt: updatedTrip.updatedAt,
           revision: nextRevision,
         },
@@ -383,30 +395,98 @@ async function mongoMutateTripWithRetry(
   throw new AppError('Concurrent trip modification conflict; please retry', 409);
 }
 
+export function stripUserPassword(user: StoredUserRecord): AuthUser {
+  return {
+    userId: user.userId,
+    fullName: user.fullName,
+    username: user.username,
+    avatarColor: user.avatarColor,
+    upiId: user.upiId ?? null,
+    isDemoAccount: Boolean(user.isDemoAccount),
+    createdAt: user.createdAt,
+  };
+}
+
 /**
- * Ensures Rajasthan & Goa demo trips exist in the configured persistence store.
- * Idempotent and race-safe on cold starts.
+ * Ensures Rajasthan & Goa demo trips and demo user accounts exist in the
+ * configured persistence store. Idempotent and race-safe on cold starts.
  */
 export async function ensureSeeded(): Promise<void> {
   const seed = buildDemoTripsData();
 
   if (isMongoConfigured()) {
     await connectToMongo();
-    const demoTripIds = seed.trips.map((t) => t.tripId);
-    const existing = await TripModel.find(
-      { tripId: { $in: demoTripIds } },
-      { tripId: 1, _id: 0 }
-    ).lean();
-    const existingIds = new Set(existing.map((t) => t.tripId));
-    const missingIds = new Set(demoTripIds.filter((id) => !existingIds.has(id)));
-    if (missingIds.size === 0) {
-      return;
-    }
 
     const ignoreDup = (err: unknown) => {
       const code = (err as { code?: number })?.code;
       if (code !== 11000) throw err;
     };
+
+    const existingUsers = await UserModel.find(
+      { userId: { $in: seed.users.map((u) => u.userId) } },
+      { userId: 1, _id: 0 }
+    ).lean();
+    const existingUserIds = new Set(existingUsers.map((u) => u.userId));
+    for (const demoUser of seed.users) {
+      if (existingUserIds.has(demoUser.userId)) continue;
+      await UserModel.updateOne(
+        { userId: demoUser.userId },
+        { $setOnInsert: demoUser },
+        { upsert: true }
+      ).catch(ignoreDup);
+    }
+
+    const demoTripIds = seed.trips.map((t) => t.tripId);
+    const existing = await TripModel.find(
+      { tripId: { $in: demoTripIds } },
+      { tripId: 1, members: 1, inReviewTransferKeys: 1, _id: 0 }
+    ).lean();
+    const existingIds = new Set(existing.map((t) => t.tripId));
+    const missingIds = new Set(demoTripIds.filter((id) => !existingIds.has(id)));
+
+    // Backfill userId / username / upiId onto pre-existing demo trips in Atlas
+    for (const existingTrip of existing) {
+      const seedTrip = seed.trips.find((t) => t.tripId === existingTrip.tripId);
+      if (!seedTrip) continue;
+      const seedByMemberId = new Map(seedTrip.members.map((m) => [m.memberId, m]));
+      let changed = false;
+      const patchedMembers = (existingTrip.members ?? []).map((m) => {
+        const seedMember = seedByMemberId.get(m.memberId);
+        if (!seedMember) return m;
+        const nextUserId = m.userId ?? seedMember.userId ?? null;
+        const nextUsername = m.username ?? seedMember.username ?? null;
+        const nextUpi = m.upiId ?? seedMember.upiId ?? null;
+        if (
+          nextUserId !== (m.userId ?? null) ||
+          nextUsername !== (m.username ?? null) ||
+          nextUpi !== (m.upiId ?? null)
+        ) {
+          changed = true;
+          return {
+            ...m,
+            userId: nextUserId,
+            username: nextUsername,
+            upiId: nextUpi,
+          };
+        }
+        return m;
+      });
+      if (changed || existingTrip.inReviewTransferKeys === undefined) {
+        await TripModel.updateOne(
+          { tripId: existingTrip.tripId },
+          {
+            $set: {
+              members: patchedMembers,
+              inReviewTransferKeys: existingTrip.inReviewTransferKeys ?? [],
+            },
+          }
+        );
+      }
+    }
+
+    if (missingIds.size === 0) {
+      return;
+    }
 
     for (const trip of seed.trips) {
       if (!missingIds.has(trip.tripId)) continue;
@@ -437,40 +517,293 @@ export async function ensureSeeded(): Promise<void> {
 
   await withLocalMutex(async () => {
     const db = await readLocalDb();
+    let dirty = false;
+
+    const existingUserIds = new Set(db.users.map((u) => u.userId));
+    const existingUsernames = new Set(db.users.map((u) => u.username.toLowerCase()));
+    for (const demoUser of seed.users) {
+      if (
+        !existingUserIds.has(demoUser.userId) &&
+        !existingUsernames.has(demoUser.username.toLowerCase())
+      ) {
+        db.users.push(structuredClone(demoUser));
+        dirty = true;
+      }
+    }
+
     const existingTripIds = new Set(db.trips.map((t) => t.tripId));
     const missingTripIds = new Set(
       seed.trips.map((t) => t.tripId).filter((id) => !existingTripIds.has(id))
     );
 
-    if (missingTripIds.size === 0) {
-      return;
-    }
+    if (missingTripIds.size > 0) {
+      const existingExpenseIds = new Set(db.expenses.map((e) => e.expenseId));
+      const existingActivityIds = new Set(db.activities.map((a) => a.activityId));
 
-    const existingExpenseIds = new Set(db.expenses.map((e) => e.expenseId));
-    const existingActivityIds = new Set(db.activities.map((a) => a.activityId));
-
-    for (const trip of seed.trips) {
-      if (missingTripIds.has(trip.tripId)) {
-        db.trips.push(structuredClone(trip));
+      for (const trip of seed.trips) {
+        if (missingTripIds.has(trip.tripId)) {
+          db.trips.push(structuredClone(trip));
+          dirty = true;
+        }
+      }
+      for (const expense of seed.expenses) {
+        if (missingTripIds.has(expense.tripId) && !existingExpenseIds.has(expense.expenseId)) {
+          db.expenses.push(structuredClone(expense));
+          dirty = true;
+        }
+      }
+      for (const activity of seed.activities) {
+        if (missingTripIds.has(activity.tripId) && !existingActivityIds.has(activity.activityId)) {
+          db.activities.push(structuredClone(activity));
+          dirty = true;
+        }
       }
     }
-    for (const expense of seed.expenses) {
-      if (missingTripIds.has(expense.tripId) && !existingExpenseIds.has(expense.expenseId)) {
-        db.expenses.push(structuredClone(expense));
+
+    if (dirty) {
+      await writeLocalDb(db);
+    }
+  });
+}
+
+export async function registerUser(
+  input: z.input<typeof SignupSchema>
+): Promise<AuthUser> {
+  const parsed = parseSchema(SignupSchema, input);
+  await ensureSeeded();
+
+  const normalizedUsername = parsed.username.trim().toLowerCase();
+  const now = nowIso();
+
+  if (isMongoConfigured()) {
+    await connectToMongo();
+    const existing = await UserModel.findOne(
+      { username: normalizedUsername, userId: { $type: 'string' } },
+      { userId: 1, _id: 0 }
+    ).lean();
+    if (existing) {
+      throw new AppError('Username is already taken', 409);
+    }
+
+    const count = await UserModel.countDocuments({ userId: { $type: 'string' } });
+    const record: StoredUserRecord = {
+      userId: makeId('usr'),
+      fullName: parsed.fullName.trim(),
+      username: normalizedUsername,
+      passwordHash: hashPassword(parsed.password),
+      avatarColor: pickAvatarColor(count),
+      upiId: parsed.upiId ?? null,
+      isDemoAccount: false,
+      createdAt: now,
+    };
+
+    try {
+      await UserModel.create(record);
+    } catch (err) {
+      const code = (err as { code?: number })?.code;
+      if (code === 11000) {
+        throw new AppError('Username is already taken', 409);
+      }
+      throw err;
+    }
+
+    return stripUserPassword(record);
+  }
+
+  return withLocalMutex(async () => {
+    const db = await readLocalDb();
+    const dup = db.users.find((u) => u.username.toLowerCase() === normalizedUsername);
+    if (dup) {
+      throw new AppError('Username is already taken', 409);
+    }
+
+    const record: StoredUserRecord = {
+      userId: makeId('usr'),
+      fullName: parsed.fullName.trim(),
+      username: normalizedUsername,
+      passwordHash: hashPassword(parsed.password),
+      avatarColor: pickAvatarColor(db.users.length),
+      upiId: parsed.upiId ?? null,
+      isDemoAccount: false,
+      createdAt: now,
+    };
+
+    db.users.push(record);
+    await writeLocalDb(db);
+    return stripUserPassword(record);
+  });
+}
+
+export async function authenticateUser(
+  input: z.input<typeof LoginSchema>
+): Promise<AuthUser> {
+  const parsed = parseSchema(LoginSchema, input);
+  await ensureSeeded();
+
+  const normalizedUsername = parsed.username.trim().toLowerCase();
+
+  if (isMongoConfigured()) {
+    await connectToMongo();
+    const doc = await UserModel.findOne(
+      { username: normalizedUsername, userId: { $type: 'string' } },
+      { _id: 0 }
+    ).lean();
+    if (!doc || !verifyPassword(parsed.password, doc.passwordHash)) {
+      throw new AppError('Invalid username or password', 401);
+    }
+    return stripUserPassword(doc as StoredUserRecord);
+  }
+
+  return withLocalMutex(async () => {
+    const db = await readLocalDb();
+    const found = db.users.find((u) => u.username.toLowerCase() === normalizedUsername);
+    if (!found || !verifyPassword(parsed.password, found.passwordHash)) {
+      throw new AppError('Invalid username or password', 401);
+    }
+    return stripUserPassword(found);
+  });
+}
+
+export async function loginDemoUser(username?: string): Promise<AuthUser> {
+  const parsed = parseSchema(DemoLoginSchema, { username: username ?? 'aman' });
+  await ensureSeeded();
+
+  if (isMongoConfigured()) {
+    await connectToMongo();
+    const doc = await UserModel.findOne(
+      { username: parsed.username, isDemoAccount: true, userId: { $type: 'string' } },
+      { _id: 0 }
+    ).lean();
+    if (!doc) {
+      throw new AppError(`Demo account "@${parsed.username}" not found`, 404);
+    }
+    return stripUserPassword(doc as StoredUserRecord);
+  }
+
+  return withLocalMutex(async () => {
+    const db = await readLocalDb();
+    const found = db.users.find(
+      (u) => u.username.toLowerCase() === parsed.username && u.isDemoAccount
+    );
+    if (!found) {
+      throw new AppError(`Demo account "@${parsed.username}" not found`, 404);
+    }
+    return stripUserPassword(found);
+  });
+}
+
+export async function getUserById(userId: string): Promise<AuthUser | null> {
+  if (!userId) return null;
+  await ensureSeeded();
+
+  if (isMongoConfigured()) {
+    await connectToMongo();
+    const doc = await UserModel.findOne({ userId }, { _id: 0 }).lean();
+    return doc ? stripUserPassword(doc as StoredUserRecord) : null;
+  }
+
+  return withLocalMutex(async () => {
+    const db = await readLocalDb();
+    const found = db.users.find((u) => u.userId === userId);
+    return found ? stripUserPassword(found) : null;
+  });
+}
+
+export async function updateUserProfile(
+  userId: string,
+  input: z.input<typeof UpdateProfileSchema>
+): Promise<AuthUser> {
+  const parsed = parseSchema(UpdateProfileSchema, input);
+  await ensureSeeded();
+
+  if (isMongoConfigured()) {
+    await connectToMongo();
+    const doc = await UserModel.findOne({ userId }, { _id: 0 }).lean();
+    if (!doc) throw new AppError('User account not found', 404);
+
+    const nextFullName = parsed.fullName ?? doc.fullName;
+    const nextUpiId = parsed.upiId !== undefined ? parsed.upiId : (doc.upiId ?? null);
+
+    await UserModel.updateOne(
+      { userId },
+      { $set: { fullName: nextFullName, upiId: nextUpiId } }
+    );
+
+    if (parsed.upiId !== undefined || parsed.fullName !== undefined) {
+      const affectedTrips = await TripModel.find(
+        { tripId: { $type: 'string' }, 'members.userId': userId },
+        { _id: 0, tripId: 1 }
+      ).lean();
+      for (const t of affectedTrips) {
+        await mongoMutateTripWithRetry(t.tripId, (trip) => {
+          trip.members = trip.members.map((m) =>
+            m.userId === userId
+              ? {
+                  ...m,
+                  ...(parsed.upiId !== undefined ? { upiId: nextUpiId } : {}),
+                  ...(parsed.fullName !== undefined ? { name: nextFullName } : {}),
+                }
+              : m
+          );
+          trip.updatedAt = nowIso();
+          return { updatedTrip: trip };
+        }).catch(() => undefined);
       }
     }
-    for (const activity of seed.activities) {
-      if (missingTripIds.has(activity.tripId) && !existingActivityIds.has(activity.activityId)) {
-        db.activities.push(structuredClone(activity));
+
+    return stripUserPassword({
+      ...(doc as StoredUserRecord),
+      fullName: nextFullName,
+      upiId: nextUpiId,
+    });
+  }
+
+  return withLocalMutex(async () => {
+    const db = await readLocalDb();
+    const idx = db.users.findIndex((u) => u.userId === userId);
+    if (idx === -1) throw new AppError('User account not found', 404);
+
+    const nextFullName = parsed.fullName ?? db.users[idx].fullName;
+    const nextUpiId =
+      parsed.upiId !== undefined ? parsed.upiId : (db.users[idx].upiId ?? null);
+
+    db.users[idx] = {
+      ...db.users[idx],
+      fullName: nextFullName,
+      upiId: nextUpiId,
+    };
+
+    if (parsed.upiId !== undefined || parsed.fullName !== undefined) {
+      const now = nowIso();
+      for (const trip of db.trips) {
+        let touched = false;
+        trip.members = trip.members.map((m) => {
+          if (m.userId !== userId) return m;
+          touched = true;
+          return {
+            ...m,
+            ...(parsed.upiId !== undefined ? { upiId: nextUpiId } : {}),
+            ...(parsed.fullName !== undefined ? { name: nextFullName } : {}),
+          };
+        });
+        if (touched) {
+          trip.revision += 1;
+          trip.updatedAt = now;
+        }
       }
     }
 
     await writeLocalDb(db);
+    return stripUserPassword(db.users[idx]);
   });
 }
 
-export async function listTripSummaries(): Promise<TripSummaryCard[]> {
+export async function listTripSummaries(
+  viewerUserId?: string | null
+): Promise<TripSummaryCard[]> {
   await ensureSeeded();
+
+  const shouldFilterVisibility = viewerUserId !== undefined;
 
   if (isMongoConfigured()) {
     await connectToMongo();
@@ -500,27 +833,41 @@ export async function listTripSummaries(): Promise<TripSummaryCard[]> {
       ])
     );
 
-    return trips.map((trip) => {
-      const stats = statsMap.get(trip.tripId) ?? { count: 0, totalMinor: 0 };
-      return {
-        tripId: trip.tripId,
-        name: trip.name,
-        origin: trip.origin,
-        destination: trip.destination,
-        startDate: trip.startDate,
-        endDate: trip.endDate,
-        baseCurrency: trip.baseCurrency,
-        joinCode: trip.joinCode,
-        status: trip.status,
-        isDemo: trip.isDemo,
-        demoSlug: trip.demoSlug,
-        memberCount: (trip.members ?? []).length,
-        stopCount: (trip.stops ?? []).length,
-        expenseCount: stats.count,
-        totalTripCostMinor: stats.totalMinor,
-        updatedAt: trip.updatedAt ?? trip.createdAt,
-      };
-    });
+    return trips
+      .filter((trip) => {
+        if (!shouldFilterVisibility) return true;
+        if (trip.isDemo) return true;
+        return Boolean(
+          viewerUserId &&
+            (trip.members ?? []).some((m) => m.userId === viewerUserId)
+        );
+      })
+      .map((trip) => {
+        const stats = statsMap.get(trip.tripId) ?? { count: 0, totalMinor: 0 };
+        const viewerMember = viewerUserId
+          ? (trip.members ?? []).find((m) => m.userId === viewerUserId)
+          : undefined;
+        return {
+          tripId: trip.tripId,
+          name: trip.name,
+          origin: trip.origin,
+          destination: trip.destination,
+          startDate: trip.startDate,
+          endDate: trip.endDate,
+          baseCurrency: trip.baseCurrency,
+          joinCode: trip.joinCode,
+          status: trip.status,
+          isDemo: trip.isDemo,
+          demoSlug: trip.demoSlug,
+          isMember: Boolean(viewerMember),
+          myRole: viewerMember?.role ?? null,
+          memberCount: (trip.members ?? []).length,
+          stopCount: (trip.stops ?? []).length,
+          expenseCount: stats.count,
+          totalTripCostMinor: stats.totalMinor,
+          updatedAt: trip.updatedAt ?? trip.createdAt,
+        };
+      });
   }
 
   return withLocalMutex(async () => {
@@ -533,12 +880,21 @@ export async function listTripSummaries(): Promise<TripSummaryCard[]> {
       statsMap.set(exp.tripId, curr);
     }
 
-    const sortedTrips = [...db.trips].sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
+    const sortedTrips = [...db.trips]
+      .filter((trip) => {
+        if (!shouldFilterVisibility) return true;
+        if (trip.isDemo) return true;
+        return Boolean(
+          viewerUserId && trip.members.some((m) => m.userId === viewerUserId)
+        );
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
     return sortedTrips.map((trip) => {
       const stats = statsMap.get(trip.tripId) ?? { count: 0, totalMinor: 0 };
+      const viewerMember = viewerUserId
+        ? trip.members.find((m) => m.userId === viewerUserId)
+        : undefined;
       return {
         tripId: trip.tripId,
         name: trip.name,
@@ -551,6 +907,8 @@ export async function listTripSummaries(): Promise<TripSummaryCard[]> {
         status: trip.status,
         isDemo: trip.isDemo,
         demoSlug: trip.demoSlug,
+        isMember: Boolean(viewerMember),
+        myRole: viewerMember?.role ?? null,
         memberCount: trip.members.length,
         stopCount: trip.stops.length,
         expenseCount: stats.count,
@@ -665,7 +1023,8 @@ export async function getTripSyncState(tripId: string): Promise<{
 function buildClonedDemoRecords(
   demoSlug: string,
   newJoinCode: string,
-  requestedName?: string
+  requestedName?: string,
+  creatorUser?: AuthUser | null
 ): {
   trip: TripRecord;
   expenses: ExpenseItem[];
@@ -684,9 +1043,22 @@ function buildClonedDemoRecords(
   const clonedMembers: TripMember[] = sourceTrip.members.map((m) => {
     const freshMemberId = makeId('mem');
     memberIdMap.set(m.memberId, freshMemberId);
+    if (creatorUser && m.role === 'admin') {
+      return {
+        ...structuredClone(m),
+        memberId: freshMemberId,
+        name: creatorUser.fullName,
+        userId: creatorUser.userId,
+        username: creatorUser.username,
+        upiId: creatorUser.upiId ?? m.upiId ?? null,
+        avatarColor: creatorUser.avatarColor,
+      };
+    }
     return {
       ...structuredClone(m),
       memberId: freshMemberId,
+      userId: creatorUser ? null : (m.userId ?? null),
+      username: creatorUser ? null : (m.username ?? null),
     };
   });
 
@@ -702,11 +1074,12 @@ function buildClonedDemoRecords(
     joinCode: newJoinCode,
     status: 'active',
     revision: 1,
-    isDemo: false,
+    isDemo: !creatorUser,
     demoSlug: undefined,
     members: clonedMembers,
     stops: clonedStops,
     settledTransferKeys: [],
+    inReviewTransferKeys: [],
     createdAt: now,
     updatedAt: now,
     closedAt: null,
@@ -753,7 +1126,8 @@ function buildClonedDemoRecords(
 }
 
 export async function createTrip(
-  input: z.input<typeof CreateTripSchema>
+  input: z.input<typeof CreateTripSchema>,
+  creatorUser?: AuthUser | null
 ): Promise<TripHydratedPayload> {
   const parsed = parseSchema(CreateTripSchema, input);
   await ensureSeeded();
@@ -767,7 +1141,12 @@ export async function createTrip(
       await connectToMongo();
       const existingCodes = await getExistingJoinCodesMongo();
       const joinCode = await generateUniqueJoinCode(existingCodes);
-      const cloned = buildClonedDemoRecords(parsed.cloneDemoSlug, joinCode, parsed.name);
+      const cloned = buildClonedDemoRecords(
+        parsed.cloneDemoSlug,
+        joinCode,
+        parsed.name,
+        creatorUser
+      );
 
       await TripModel.create(cloned.trip);
       if (cloned.expenses.length > 0) {
@@ -787,7 +1166,12 @@ export async function createTrip(
       const db = await readLocalDb();
       const existingCodes = new Set(db.trips.map((t) => t.joinCode.toUpperCase()));
       const joinCode = await generateUniqueJoinCode(existingCodes);
-      const cloned = buildClonedDemoRecords(parsed.cloneDemoSlug!, joinCode, parsed.name);
+      const cloned = buildClonedDemoRecords(
+        parsed.cloneDemoSlug!,
+        joinCode,
+        parsed.name,
+        creatorUser
+      );
       db.trips.push(cloned.trip);
       db.expenses.push(...cloned.expenses);
       db.activities.push(...cloned.activities);
@@ -802,12 +1186,20 @@ export async function createTrip(
     return hydrated;
   }
 
+  const creatorDisplayName = creatorUser?.fullName ?? parsed.creatorName?.trim();
+  if (!creatorDisplayName) {
+    throw new AppError('Creator name or authenticated user is required', 400);
+  }
+
   const now = nowIso();
   const tripId = makeId('trip');
   const creatorMember: TripMember = {
     memberId: makeId('mem'),
-    name: parsed.creatorName,
-    avatarColor: pickAvatarColor(0),
+    name: creatorDisplayName,
+    userId: creatorUser?.userId ?? null,
+    username: creatorUser?.username ?? null,
+    upiId: creatorUser?.upiId ?? null,
+    avatarColor: creatorUser?.avatarColor ?? pickAvatarColor(0),
     role: 'admin',
     systemJoinedAt: now,
     joinedAt: parsed.startDate,
@@ -879,6 +1271,7 @@ export async function createTrip(
       members: [creatorMember],
       stops: initialStops,
       settledTransferKeys: [],
+      inReviewTransferKeys: [],
       createdAt: now,
       updatedAt: now,
       closedAt: null,
@@ -915,6 +1308,7 @@ export async function createTrip(
       members: [creatorMember],
       stops: initialStops,
       settledTransferKeys: [],
+      inReviewTransferKeys: [],
       createdAt: now,
       updatedAt: now,
       closedAt: null,
@@ -933,13 +1327,15 @@ export async function createTrip(
 }
 
 export async function joinTrip(
-  input: z.input<typeof JoinTripSchema>
+  input: z.input<typeof JoinTripSchema>,
+  joiningUser?: AuthUser | null
 ): Promise<{ trip: TripHydratedPayload; member: TripMember; alreadyMember: boolean }> {
   const parsed = parseSchema(JoinTripSchema, input);
   await ensureSeeded();
 
   const normalizedCode = parsed.joinCode.trim().toUpperCase();
-  const normalizedName = parsed.name.trim().toLowerCase();
+  const effectiveName = (joiningUser?.fullName ?? parsed.name ?? '').trim();
+  const normalizedName = effectiveName.toLowerCase();
 
   if (isMongoConfigured()) {
     await connectToMongo();
@@ -951,6 +1347,15 @@ export async function joinTrip(
       throw new AppError(`No trip found with join code "${normalizedCode}"`, 404);
     }
 
+    if (joiningUser) {
+      const existingByUser = tripDoc.members.find((m) => m.userId === joiningUser.userId);
+      if (existingByUser) {
+        const hydrated = await getTripHydrated(tripDoc.tripId);
+        if (!hydrated) throw new AppError('Trip not found', 404);
+        return { trip: hydrated, member: existingByUser, alreadyMember: true };
+      }
+    }
+
     if (parsed.reclaimMemberId) {
       const reclaimed = tripDoc.members.find(
         (m) => m.memberId === parsed.reclaimMemberId
@@ -958,27 +1363,40 @@ export async function joinTrip(
       if (!reclaimed) {
         throw new AppError('Requested member profile not found in this trip', 404);
       }
+      if (
+        !tripDoc.isDemo &&
+        reclaimed.userId &&
+        (!joiningUser || reclaimed.userId !== joiningUser.userId)
+      ) {
+        throw new AppError('Cannot reclaim another user account profile', 403);
+      }
       const hydrated = await getTripHydrated(tripDoc.tripId);
       if (!hydrated) throw new AppError('Trip not found', 404);
       return { trip: hydrated, member: reclaimed, alreadyMember: true };
     }
 
-    const existingByName = tripDoc.members.find(
-      (m) => m.name.trim().toLowerCase() === normalizedName
-    );
-    if (existingByName) {
-      const hydrated = await getTripHydrated(tripDoc.tripId);
-      if (!hydrated) throw new AppError('Trip not found', 404);
-      return { trip: hydrated, member: existingByName, alreadyMember: true };
+    if (!effectiveName) {
+      throw new AppError('Name is required to join this trip', 400);
+    }
+
+    if (!joiningUser) {
+      const existingByName = tripDoc.members.find(
+        (m) => m.name.trim().toLowerCase() === normalizedName
+      );
+      if (existingByName) {
+        const hydrated = await getTripHydrated(tripDoc.tripId);
+        if (!hydrated) throw new AppError('Trip not found', 404);
+        return { trip: hydrated, member: existingByName, alreadyMember: true };
+      }
     }
 
     let createdMember!: TripMember;
     let alreadyExistingMember: TripMember | null = null;
 
     await mongoMutateTripWithRetry(tripDoc.tripId, (trip) => {
-      const dup = trip.members.find(
-        (m) => m.name.trim().toLowerCase() === normalizedName
-      );
+      const dup = joiningUser
+        ? trip.members.find((m) => m.userId === joiningUser.userId)
+        : trip.members.find((m) => m.name.trim().toLowerCase() === normalizedName);
       if (dup) {
         alreadyExistingMember = dup;
         return { updatedTrip: trip };
@@ -988,8 +1406,11 @@ export async function joinTrip(
       const effectiveJoin = parsed.joinedAt || todayYmd();
       createdMember = {
         memberId: makeId('mem'),
-        name: parsed.name.trim(),
-        avatarColor: pickAvatarColor(trip.members.length),
+        name: effectiveName,
+        userId: joiningUser?.userId ?? null,
+        username: joiningUser?.username ?? null,
+        upiId: joiningUser?.upiId ?? null,
+        avatarColor: joiningUser?.avatarColor ?? pickAvatarColor(trip.members.length),
         role: 'member',
         systemJoinedAt: now,
         joinedAt: effectiveJoin,
@@ -1026,12 +1447,30 @@ export async function joinTrip(
       throw new AppError(`No trip found with join code "${normalizedCode}"`, 404);
     }
 
+    if (joiningUser) {
+      const existingByUser = trip.members.find((m) => m.userId === joiningUser.userId);
+      if (existingByUser) {
+        return {
+          tripId: trip.tripId,
+          member: structuredClone(existingByUser),
+          alreadyMember: true,
+        };
+      }
+    }
+
     if (parsed.reclaimMemberId) {
       const reclaimed = trip.members.find(
         (m) => m.memberId === parsed.reclaimMemberId
       );
       if (!reclaimed) {
         throw new AppError('Requested member profile not found in this trip', 404);
+      }
+      if (
+        !trip.isDemo &&
+        reclaimed.userId &&
+        (!joiningUser || reclaimed.userId !== joiningUser.userId)
+      ) {
+        throw new AppError('Cannot reclaim another user account profile', 403);
       }
       return {
         tripId: trip.tripId,
@@ -1040,23 +1479,32 @@ export async function joinTrip(
       };
     }
 
-    const existingByName = trip.members.find(
-      (m) => m.name.trim().toLowerCase() === normalizedName
-    );
-    if (existingByName) {
-      return {
-        tripId: trip.tripId,
-        member: structuredClone(existingByName),
-        alreadyMember: true,
-      };
+    if (!effectiveName) {
+      throw new AppError('Name is required to join this trip', 400);
+    }
+
+    if (!joiningUser) {
+      const existingByName = trip.members.find(
+        (m) => m.name.trim().toLowerCase() === normalizedName
+      );
+      if (existingByName) {
+        return {
+          tripId: trip.tripId,
+          member: structuredClone(existingByName),
+          alreadyMember: true,
+        };
+      }
     }
 
     const now = nowIso();
     const effectiveJoin = parsed.joinedAt || todayYmd();
     const newMember: TripMember = {
       memberId: makeId('mem'),
-      name: parsed.name.trim(),
-      avatarColor: pickAvatarColor(trip.members.length),
+      name: effectiveName,
+      userId: joiningUser?.userId ?? null,
+      username: joiningUser?.username ?? null,
+      upiId: joiningUser?.upiId ?? null,
+      avatarColor: joiningUser?.avatarColor ?? pickAvatarColor(trip.members.length),
       role: 'member',
       systemJoinedAt: now,
       joinedAt: effectiveJoin,
@@ -1170,13 +1618,43 @@ export async function updateTripSettings(
 
 function applyMemberMutation(
   trip: TripRecord,
+  tripExpenses: ExpenseItem[],
   targetMemberId: string,
   parsed: z.infer<typeof UpdateMemberSchema>
-): { updatedTrip: TripRecord; activity: ActivityItem } {
-  const actor = requireAdmin(trip, parsed.actorMemberId);
+): {
+  updatedTrip: TripRecord;
+  activity: ActivityItem;
+  syncedUserId: string | null;
+  syncedUpiId: string | null | undefined;
+} {
+  const actor = requireMember(trip, parsed.actorMemberId);
   const member = trip.members.find((m) => m.memberId === targetMemberId);
   if (!member) {
     throw new AppError('Target member not found in trip', 404);
+  }
+
+  const isSelf = actor.memberId === targetMemberId;
+  const isUpiOnly =
+    parsed.upiId !== undefined &&
+    parsed.role === undefined &&
+    parsed.joinedAt === undefined &&
+    parsed.leftAt === undefined &&
+    parsed.isActive === undefined;
+  const isLeaveOnly =
+    (parsed.isActive === false ||
+      (parsed.leftAt !== undefined && parsed.leftAt !== null)) &&
+    parsed.role === undefined &&
+    parsed.joinedAt === undefined;
+
+  if (isUpiOnly || isLeaveOnly) {
+    if (!isSelf && actor.role !== 'admin') {
+      throw new AppError(
+        'Only this member or a trip admin can perform this action',
+        403
+      );
+    }
+  } else if (actor.role !== 'admin') {
+    throw new AppError('Only trip admins can perform this action', 403);
   }
 
   if (parsed.role === 'member' && member.role === 'admin') {
@@ -1194,6 +1672,9 @@ function applyMemberMutation(
   }
   if (parsed.joinedAt !== undefined) {
     member.joinedAt = parsed.joinedAt;
+  }
+  if (parsed.upiId !== undefined) {
+    member.upiId = parsed.upiId;
   }
 
   if (parsed.leftAt !== undefined && parsed.isActive !== undefined) {
@@ -1215,21 +1696,58 @@ function applyMemberMutation(
     throw new AppError('Member leftAt date cannot be earlier than joinedAt date', 400);
   }
 
-  const now = nowIso();
-  trip.updatedAt = now;
-
   const markedLeft =
     (wasActive && !member.isActive) ||
     (prevLeftAt === null && member.leftAt !== null);
 
+  if (markedLeft) {
+    const otherActiveAdmins = trip.members.filter(
+      (m) => m.memberId !== targetMemberId && m.role === 'admin' && m.isActive
+    );
+    if (member.role === 'admin' && otherActiveAdmins.length === 0) {
+      throw new AppError(
+        'Assign another active Trip Admin before leaving this trip',
+        400
+      );
+    }
+
+    const analytics = computeTripAnalytics(trip, tripExpenses);
+    const unpaidDebts = analytics.settlements.filter(
+      (s) => s.fromMemberId === targetMemberId && s.status !== 'settled'
+    );
+    if (unpaidDebts.length > 0) {
+      const detail = unpaidDebts
+        .map(
+          (d) =>
+            `${d.toName} (${
+              d.status === 'in_review' ? 'awaiting recipient confirmation' : 'unpaid'
+            })`
+        )
+        .join(', ');
+      throw new AppError(
+        `${member.name} cannot leave the trip until all outstanding debts are paid and confirmed by recipients: ${detail}.`,
+        400
+      );
+    }
+  }
+
+  const now = nowIso();
+  trip.updatedAt = now;
+
   const actType: ActivityType = markedLeft ? 'member_left' : 'member_updated';
   const message = markedLeft
-    ? `Marked ${member.name} as left effective ${member.leftAt}`
-    : `Updated member profile for ${member.name}`;
+    ? isSelf
+      ? `${member.name} left the trip effective ${member.leftAt}`
+      : `Marked ${member.name} as left effective ${member.leftAt}`
+    : parsed.upiId !== undefined && isUpiOnly
+      ? `Updated receiving UPI ID for ${member.name}`
+      : `Updated member profile for ${member.name}`;
 
   return {
     updatedTrip: trip,
     activity: buildActivity(trip.tripId, actor, actType, message, now),
+    syncedUserId: member.userId ?? null,
+    syncedUpiId: parsed.upiId,
   };
 }
 
@@ -1243,22 +1761,46 @@ export async function updateMember(
 
   if (isMongoConfigured()) {
     await connectToMongo();
-    await mongoMutateTripWithRetry(tripId, (trip) =>
-      applyMemberMutation(trip, targetMemberId, parsed)
-    );
+    const tripExpenses = (await ExpenseModel.find(
+      { tripId },
+      { _id: 0 }
+    ).lean()) as ExpenseItem[];
+    let userSync: { userId: string; upiId: string | null } | null = null;
+    await mongoMutateTripWithRetry(tripId, (trip) => {
+      const res = applyMemberMutation(trip, tripExpenses, targetMemberId, parsed);
+      if (res.syncedUserId && res.syncedUpiId !== undefined) {
+        userSync = { userId: res.syncedUserId, upiId: res.syncedUpiId };
+      }
+      return { updatedTrip: res.updatedTrip, activity: res.activity };
+    });
+    if (userSync !== null) {
+      const syncTarget = userSync as { userId: string; upiId: string | null };
+      await UserModel.updateOne(
+        { userId: syncTarget.userId },
+        { $set: { upiId: syncTarget.upiId } }
+      ).catch(() => undefined);
+    }
   } else {
     await withLocalMutex(async () => {
       const db = await readLocalDb();
       const idx = db.trips.findIndex((t) => t.tripId === tripId);
       if (idx === -1) throw new AppError('Trip not found', 404);
-      const { updatedTrip, activity } = applyMemberMutation(
+      const tripExpenses = db.expenses.filter((e) => e.tripId === tripId);
+      const { updatedTrip, activity, syncedUserId, syncedUpiId } = applyMemberMutation(
         db.trips[idx],
+        tripExpenses,
         targetMemberId,
         parsed
       );
       updatedTrip.revision += 1;
       db.trips[idx] = updatedTrip;
       db.activities.push(activity);
+      if (syncedUserId && syncedUpiId !== undefined) {
+        const uIdx = db.users.findIndex((u) => u.userId === syncedUserId);
+        if (uIdx !== -1) {
+          db.users[uIdx] = { ...db.users[uIdx], upiId: syncedUpiId };
+        }
+      }
       await writeLocalDb(db);
     });
   }
@@ -1994,18 +2536,78 @@ export async function deleteExpense(
 
 function applyToggleSettlementMutation(
   trip: TripRecord,
+  tripExpenses: ExpenseItem[],
   parsed: z.infer<typeof ToggleSettlementSchema>
 ): { updatedTrip: TripRecord; activity: ActivityItem } {
   const actor = requireActiveOrAdminMember(trip, parsed.actorMemberId);
-  const currentSet = new Set(trip.settledTransferKeys ?? []);
-
-  if (parsed.isPaid) {
-    currentSet.add(parsed.transferKey);
-  } else {
-    currentSet.delete(parsed.transferKey);
+  const analytics = computeTripAnalytics(trip, tripExpenses);
+  const transfer = analytics.settlements.find((s) => s.key === parsed.transferKey);
+  if (!transfer) {
+    throw new AppError('Settlement transfer not found for current balances', 404);
   }
 
-  trip.settledTransferKeys = Array.from(currentSet);
+  const action: SettlementAction =
+    parsed.action ?? (parsed.isPaid ? 'mark_paid' : 'undo_mark_paid');
+
+  const settledSet = new Set(trip.settledTransferKeys ?? []);
+  const inReviewSet = new Set(trip.inReviewTransferKeys ?? []);
+
+  let statusDescription = '';
+
+  if (action === 'mark_paid') {
+    if (actor.memberId !== transfer.fromMemberId) {
+      throw new AppError(
+        `Only ${transfer.fromName} (who owes this amount) can mark it as paid for review.`,
+        403
+      );
+    }
+    if (settledSet.has(parsed.transferKey)) {
+      throw new AppError('This payment has already been confirmed as settled.', 400);
+    }
+    inReviewSet.add(parsed.transferKey);
+    statusDescription = `${transfer.fromName} marked payment to ${transfer.toName} as paid (awaiting recipient confirmation)`;
+  } else if (action === 'undo_mark_paid') {
+    if (actor.memberId !== transfer.fromMemberId) {
+      throw new AppError(
+        `Only ${transfer.fromName} can withdraw their payment review request.`,
+        403
+      );
+    }
+    if (settledSet.has(parsed.transferKey)) {
+      throw new AppError('Confirmed payments cannot be undone by the payer.', 400);
+    }
+    inReviewSet.delete(parsed.transferKey);
+    statusDescription = `${transfer.fromName} cancelled payment review for ${transfer.toName}`;
+  } else if (action === 'confirm_received') {
+    if (actor.memberId !== transfer.toMemberId) {
+      throw new AppError(
+        `Only ${transfer.toName} (the recipient) can review and confirm receipt of this payment.`,
+        403
+      );
+    }
+    if (!inReviewSet.has(parsed.transferKey) && !settledSet.has(parsed.transferKey)) {
+      throw new AppError(
+        `${transfer.fromName} must mark this payment as paid before you can confirm receipt.`,
+        400
+      );
+    }
+    inReviewSet.delete(parsed.transferKey);
+    settledSet.add(parsed.transferKey);
+    statusDescription = `${transfer.toName} confirmed receipt of payment from ${transfer.fromName}`;
+  } else if (action === 'reject_payment') {
+    if (actor.memberId !== transfer.toMemberId) {
+      throw new AppError(
+        `Only ${transfer.toName} (the recipient) can mark a reviewed payment as not received.`,
+        403
+      );
+    }
+    inReviewSet.delete(parsed.transferKey);
+    settledSet.delete(parsed.transferKey);
+    statusDescription = `${transfer.toName} flagged payment from ${transfer.fromName} as not received yet`;
+  }
+
+  trip.settledTransferKeys = Array.from(settledSet);
+  trip.inReviewTransferKeys = Array.from(inReviewSet);
   const now = nowIso();
   trip.updatedAt = now;
 
@@ -2015,9 +2617,7 @@ function applyToggleSettlementMutation(
       trip.tripId,
       actor,
       'settlement_updated',
-      `Marked settlement transfer "${parsed.transferKey}" as ${
-        parsed.isPaid ? 'paid' : 'pending'
-      }`,
+      statusDescription,
       now
     ),
   };
@@ -2032,16 +2632,22 @@ export async function toggleSettlement(
 
   if (isMongoConfigured()) {
     await connectToMongo();
+    const tripExpenses = (await ExpenseModel.find(
+      { tripId },
+      { _id: 0 }
+    ).lean()) as ExpenseItem[];
     await mongoMutateTripWithRetry(tripId, (trip) =>
-      applyToggleSettlementMutation(trip, parsed)
+      applyToggleSettlementMutation(trip, tripExpenses, parsed)
     );
   } else {
     await withLocalMutex(async () => {
       const db = await readLocalDb();
       const idx = db.trips.findIndex((t) => t.tripId === tripId);
       if (idx === -1) throw new AppError('Trip not found', 404);
+      const tripExpenses = db.expenses.filter((e) => e.tripId === tripId);
       const { updatedTrip, activity } = applyToggleSettlementMutation(
         db.trips[idx],
+        tripExpenses,
         parsed
       );
       updatedTrip.revision += 1;

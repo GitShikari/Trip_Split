@@ -130,9 +130,26 @@ export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
 
 export type StopType = 'origin' | 'intermediate' | 'destination';
 
+export interface AuthUser {
+  userId: string;
+  fullName: string;
+  username: string;
+  avatarColor: string;
+  upiId?: string | null;
+  isDemoAccount?: boolean;
+  createdAt: string;
+}
+
+export interface StoredUserRecord extends AuthUser {
+  passwordHash: string;
+}
+
 export interface TripMember {
   memberId: string;
   name: string;
+  userId?: string | null;
+  username?: string | null;
+  upiId?: string | null;
   avatarColor: string;
   role: MemberRole;
   /** Exact server timestamp recorded when the user joined the trip */
@@ -232,6 +249,7 @@ export interface TripRecord {
   members: TripMember[];
   stops: RouteStop[];
   settledTransferKeys: string[];
+  inReviewTransferKeys?: string[];
   createdAt: string;
   updatedAt: string;
   closedAt?: string | null;
@@ -268,13 +286,18 @@ export interface DayWiseSpendItem {
   count: number;
 }
 
+export type SettlementTransferStatus = 'pending' | 'in_review' | 'settled';
+
 export interface SettlementTransfer {
   key: string;
   fromMemberId: string;
   fromName: string;
   toMemberId: string;
   toName: string;
+  toUpiId?: string | null;
   amountMinor: number;
+  status: SettlementTransferStatus;
+  /** True strictly when the recipient has reviewed and confirmed receipt (`status === 'settled'`) */
   isPaid: boolean;
 }
 
@@ -308,6 +331,8 @@ export interface TripSummaryCard {
   status: TripStatus;
   isDemo?: boolean;
   demoSlug?: string;
+  isMember?: boolean;
+  myRole?: MemberRole | null;
   memberCount: number;
   stopCount: number;
   expenseCount: number;
@@ -350,6 +375,45 @@ export interface StopSuggestionPayload {
 // ============================================================================
 
 const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+const usernameRegex = /^[a-z0-9_.-]+$/;
+const upiIdRegex = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,64}$/;
+
+export const UpiIdSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === '' ? null : v.toLowerCase()))
+  .nullable()
+  .refine(
+    (v) => v === null || upiIdRegex.test(v),
+    'Enter a valid UPI ID (e.g., rohan@oksbi or name@ybl)'
+  );
+
+export const SignupSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(60),
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(3, 'Username must be at least 3 characters')
+    .max(30)
+    .regex(usernameRegex, 'Username may only use letters, numbers, _, ., and -'),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  upiId: UpiIdSchema.optional(),
+});
+
+export const UpdateProfileSchema = z.object({
+  upiId: UpiIdSchema.optional(),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(60).optional(),
+});
+
+export const LoginSchema = z.object({
+  username: z.string().trim().toLowerCase().min(1, 'Username is required').max(30),
+  password: z.string().min(1, 'Password is required').max(128),
+});
+
+export const DemoLoginSchema = z.object({
+  username: z.enum(['aman', 'riya', 'karan', 'neha']).default('aman'),
+});
 
 export const CreateTripSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -358,14 +422,14 @@ export const CreateTripSchema = z.object({
   startDate: z.string().regex(dateRegex, 'Start date must be YYYY-MM-DD'),
   endDate: z.string().regex(dateRegex, 'End date must be YYYY-MM-DD'),
   baseCurrency: z.enum(SUPPORTED_CURRENCIES).default('INR'),
-  creatorName: z.string().trim().min(1).max(60),
+  creatorName: z.string().trim().min(1).max(60).optional(),
   initialTravelMode: z.enum(TRAVEL_MODES).default('car'),
   cloneDemoSlug: z.string().optional(),
 });
 
 export const JoinTripSchema = z.object({
   joinCode: z.string().trim().min(3).max(20),
-  name: z.string().trim().min(1).max(60),
+  name: z.string().trim().min(1).max(60).optional(),
   joinedAt: z.string().regex(dateRegex, 'Join date must be YYYY-MM-DD').optional(),
   reclaimMemberId: z.string().optional(),
 });
@@ -384,6 +448,7 @@ export const UpdateMemberSchema = z.object({
   joinedAt: z.string().regex(dateRegex).optional(),
   leftAt: z.string().regex(dateRegex).nullable().optional(),
   isActive: z.boolean().optional(),
+  upiId: UpiIdSchema.optional(),
 });
 
 export const CreateStopSchema = z.object({
@@ -450,8 +515,17 @@ export const UpdateExpenseSchema = CreateExpenseSchema.partial().extend({
   actorMemberId: z.string().min(1),
 });
 
+export const SETTLEMENT_ACTIONS = [
+  'mark_paid',
+  'undo_mark_paid',
+  'confirm_received',
+  'reject_payment',
+] as const;
+export type SettlementAction = (typeof SETTLEMENT_ACTIONS)[number];
+
 export const ToggleSettlementSchema = z.object({
   actorMemberId: z.string().min(1),
   transferKey: z.string().min(1),
-  isPaid: z.boolean(),
+  action: z.enum(SETTLEMENT_ACTIONS).optional(),
+  isPaid: z.boolean().optional(),
 });

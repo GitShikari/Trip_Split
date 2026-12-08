@@ -67,7 +67,8 @@ export function SettlementAnalyticsTab({
   const isAdmin = activeMember.role === 'admin';
   const totalMembers = trip.members.length;
   const inactiveMembers = Math.max(0, totalMembers - analytics.activeMemberCount);
-  const paidTransfers = analytics.settlements.filter((s) => s.isPaid).length;
+  const paidTransfers = analytics.settlements.filter((s) => s.status === 'settled').length;
+  const inReviewTransfers = analytics.settlements.filter((s) => s.status === 'in_review').length;
 
   async function handleTripStatusChange(nextStatus: TripStatus) {
     if (statusPending || !isAdmin) return;
@@ -325,7 +326,7 @@ export function SettlementAnalyticsTab({
           <p className="mt-1 text-xs text-slate-500">
             {analytics.settlements.length === 0
               ? 'Zero balance differences'
-              : `${paidTransfers} of ${analytics.settlements.length} marked paid`}
+              : `${paidTransfers} confirmed${inReviewTransfers > 0 ? ` · ${inReviewTransfers} in review` : ''} of ${analytics.settlements.length}`}
           </p>
         </div>
       </section>

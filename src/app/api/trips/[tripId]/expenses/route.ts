@@ -4,7 +4,7 @@ import {
   ensureTripOpenForExpenses,
   handleApiError,
   readJsonBody,
-  withActorMemberId,
+  resolveAuthorizedTripActor,
 } from '../../../_utils';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +30,8 @@ export async function POST(
       'Trip is closed; reopen it to add expenses'
     );
 
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
     const updated = await createExpense(
       tripId,
       payload as unknown as Parameters<typeof createExpense>[1]

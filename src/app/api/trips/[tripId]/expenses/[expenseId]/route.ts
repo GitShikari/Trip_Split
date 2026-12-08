@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { deleteExpense, updateExpense } from '@/lib/repository';
 import {
   ensureTripOpenForExpenses,
-  getActorMemberId,
   handleApiError,
   readJsonBody,
   readOptionalJsonBody,
-  withActorMemberId,
+  resolveAuthorizedTripActor,
 } from '../../../../_utils';
 
 export const dynamic = 'force-dynamic';
@@ -31,7 +30,8 @@ export async function PATCH(
       'Trip is closed; reopen it to edit expenses'
     );
 
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
     const updated = await updateExpense(
       tripId,
       expenseId,
@@ -59,7 +59,7 @@ export async function DELETE(
       'Trip is closed; reopen it to delete expenses'
     );
 
-    const actorMemberId = getActorMemberId(req, body) ?? '';
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
     const updated = await deleteExpense(tripId, expenseId, actorMemberId);
     return NextResponse.json(updated, { status: 200 });
   } catch (err) {

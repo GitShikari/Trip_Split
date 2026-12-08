@@ -36,12 +36,14 @@ Group trips rarely follow a static spreadsheet:
 ## 2. Core Features Implemented
 
 ### Trip & Group Management
-- **Multi-Currency Trip Creation (`POST /api/trips`):** Configure trip name, origin, destination, start/end dates, and base currency (`INR`, `USD`, `EUR`, `GBP`, `JPY`, `AED`, `SGD`). Auto-seeds the Origin (`order: 0`) and Destination (`order: 1`) stops and assigns the creator as `admin`.
+- **Account Auth & Role Isolation (`src/lib/auth.ts`):** Sign up and log in using **Full Name**, **`@username`**, **password** (`scrypt` hashed), and optional **receiving UPI ID**, backed by `HttpOnly` HMAC-SHA256 `tripsplit_session` cookies. Real trips lock every action to the signed-in user's bound member profile, while pre-seeded Demo Trips (`RAJ2026`, `GOA2026`) also provide **1-click Demo Login** (`@aman`, `@riya`, `@karan`, `@neha` / `Demo@2026`) and an optional unauthenticated **Demo Sandbox** for instant evaluation.
+- **Multi-Currency Trip Creation (`POST /api/trips`):** Configure trip name, origin, destination, start/end dates, and base currency (`INR`, `USD`, `EUR`, `GBP`, `JPY`, `AED`, `SGD`). Auto-seeds the Origin (`order: 0`) and Destination (`order: 1`) stops and assigns the signed-in creator as `admin`.
 - **Shareable Join Codes & QR Invites:** Generates uppercase join codes (e.g., `RAJ2026`, `GOA2026`), shareable `/join/[code]` links, and scannable QR codes in `InviteModal.tsx`.
-- **Mid-Trip Joins & Early Exits:**
+- **Mid-Trip Joins, Self-UPI & Debt-Cleared Exits:**
   - `POST /api/trips/join` records both wall-clock `systemJoinedAt` (ISO timestamp) and effective trip calendar date `joinedAt` (`YYYY-MM-DD`).
-  - `PATCH /api/trips/[tripId]/members/[memberId]` lets the Trip Admin mark a member as left/inactive with `leftAt` (`YYYY-MM-DD`) and `isActive: false`, or reactivate them later.
-- **Role Guards (`admin` vs `member`):** Only a Trip Admin can close/reopen a trip, edit trip metadata, mark members left or change roles/dates, or apply `adminOverrideMemberIds` on restricted expenses. Unauthorized attempts return HTTP `403`.
+  - Users can manage their own receiving UPI ID on Sign-Up or on the Settle tab (`PATCH /api/auth/me` & `PATCH /api/trips/[tripId]/members/[memberId]`), synced across their trips.
+  - **Debt-Clearance Exit Guard:** Neither a member leaving voluntarily nor a Trip Admin marking someone left can exit (`leftAt` / `isActive: false`) while that member still has any `'pending'` or `'in_review'` outgoing settlement debt.
+- **Role Guards (`admin` vs `member`):** Only a Trip Admin can close/reopen a trip, edit trip metadata, mark another member left or change roles/dates, or apply `adminOverrideMemberIds` on restricted expenses. Unauthorized attempts return HTTP `403`.
 
 ### Multi-Stop Route Planning
 - **Dynamic Route Timeline (`RoutePlannerTab.tsx`):** Manage Origin, arbitrary Intermediate stops, and Destination stops with planned arrival/departure timestamps, stay duration hours, and notes.
@@ -69,7 +71,7 @@ Group trips rarely follow a static spreadsheet:
 | **Foreign Currency FX Helper** | Log expenses in `USD`, `EUR`, `GBP`, `JPY`, `AED`, `SGD`, or `INR` using `DEFAULT_FX_RATES_TO_INR` or custom rates, storing `originalCurrency`, `originalAmountMinor`, and `fxRateToBase` alongside base-currency `amountMinor`. | `src/lib/currencies.ts`, `src/components/expenses/QuickExpenseModal.tsx` |
 | **Shares / Weights Hamilton Splitter** | Supports proportional decimal weights (e.g., `2` shares for a couple, `1` for solo) using arbitrary-precision `BigInt` scaling and Hamilton largest-remainder allocation. | `src/lib/finance.ts` (`computeSplits`) |
 | **1-Click WhatsApp, CSV & Print PDF** | Copy WhatsApp-formatted trip & settlement summary, download RFC-4180 compliant expense ledger CSV, or print a clean PDF trip report (`window.print()`). | `src/lib/export.ts`, `src/components/analytics/SettlementAnalyticsTab.tsx` |
-| **UPI Deep-Links & Paid Tracking** | Generates `upi://pay?...` deep-links for INR settlements and persists paid/unpaid status per transfer via `POST /api/trips/[tripId]/settlements` (`settledTransferKeys`). | `src/lib/export.ts` (`buildUpiDeepLink`), `src/components/analytics/SettlementPlanCard.tsx` |
+| **Debtor-Only UPI Deep-Links & Two-Party Settlement Review** | Per-user receiving UPI IDs feed `upi://pay?...` deep-links shown strictly to the debtor (`fromMemberId`), paired with two-party verification (`mark_paid` → `in_review` by payer only; `confirm_received` → `settled` or `reject_payment` → `pending` by recipient only). | `src/lib/export.ts` (`buildUpiDeepLink`), `src/components/analytics/SettlementPlanCard.tsx` |
 | **Live Polling & Cross-Tab Sync** | Polls `/api/trips/[tripId]/sync?sinceRev=N` every `2500ms` (when tab is visible) and broadcasts mutations instantly across open browser tabs via `BroadcastChannel` (`tripsplit_<tripId>`). | `src/app/trips/[tripId]/page.tsx`, `src/app/api/trips/[tripId]/sync/route.ts` |
 | **Pre-Filled Cloneable Demo Trips** | Pre-seeded `RAJ2026` (active Rajasthan Trip) and `GOA2026` (closed Goa & Gokarna trip with Meera leaving Day 3), cloneable into fresh independent trips via `cloneDemoSlug`. | `src/lib/seed.ts`, `src/lib/repository.ts` |
 
@@ -216,6 +218,7 @@ Copy `.env.example` to `.env.local` before running locally:
 | Variable | Required? | Default / Example | Description |
 |---|---|---|---|
 | `MONGODB_URI` | Optional in local dev; Required for cloud persistence | `mongodb+srv://<username>:<password>@<cluster>.mongodb.net/tripsplit?retryWrites=true&w=majority` | MongoDB Atlas connection string. If omitted in dev/test, TripSplit automatically uses a mutex-protected `data/local-db.json` fallback. |
+| `AUTH_SECRET` | Recommended (`64`-hex) | _(32+ byte secret)_ | HMAC-SHA256 signing key for `HttpOnly` `tripsplit_session` cookies (falls back to a dev secret in non-production). |
 | `GEMINI_API_KEY` | Optional | _(empty)_ | Google Gemini API key for AI-enriched stop guides (`gemini-2.0-flash`). If omitted, uses the built-in 102-destination curated guide engine. |
 | `NEXT_PUBLIC_APP_URL` | Optional | `http://localhost:3000` | Canonical public app URL used when generating shareable `/join/[code]` invite links. |
 

@@ -295,7 +295,9 @@ describe('Section 9 Reference Verification: Rajasthan Trip', () => {
         fromName: 'Karan',
         toMemberId: 'aman',
         toName: 'Aman',
+        toUpiId: null,
         amountMinor: 290000,
+        status: 'pending',
         isPaid: false,
       },
       {
@@ -304,7 +306,9 @@ describe('Section 9 Reference Verification: Rajasthan Trip', () => {
         fromName: 'Riya',
         toMemberId: 'aman',
         toName: 'Aman',
+        toUpiId: null,
         amountMinor: 170000,
+        status: 'pending',
         isPaid: false,
       },
       {
@@ -313,7 +317,9 @@ describe('Section 9 Reference Verification: Rajasthan Trip', () => {
         fromName: 'Neha',
         toMemberId: 'aman',
         toName: 'Aman',
+        toUpiId: null,
         amountMinor: 30000,
+        status: 'pending',
         isPaid: false,
       },
     ]);
@@ -669,7 +675,9 @@ describe('Section 5 Edge Cases & Financial Invariants', () => {
         fromName: 'B',
         toMemberId: 'a',
         toName: 'A',
+        toUpiId: null,
         amountMinor: 500,
+        status: 'pending',
         isPaid: false,
       },
       {
@@ -678,7 +686,9 @@ describe('Section 5 Edge Cases & Financial Invariants', () => {
         fromName: 'D',
         toMemberId: 'c',
         toName: 'C',
+        toUpiId: null,
         amountMinor: 200,
+        status: 'pending',
         isPaid: false,
       },
     ]);

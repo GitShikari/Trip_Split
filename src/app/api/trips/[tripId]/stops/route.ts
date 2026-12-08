@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { addStop, removeStop, updateStop } from '@/lib/repository';
 import {
-  getActorMemberId,
   getSearchParams,
   handleApiError,
   readJsonBody,
   readOptionalJsonBody,
-  withActorMemberId,
+  resolveAuthorizedTripActor,
 } from '../../../_utils';
 
 export const dynamic = 'force-dynamic';
@@ -26,7 +25,8 @@ export async function POST(
   try {
     const { tripId } = await context.params;
     const body = await readJsonBody(req);
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
 
     const updated = await addStop(
       tripId,
@@ -49,7 +49,8 @@ export async function PATCH(
   try {
     const { tripId } = await context.params;
     const body = await readJsonBody(req);
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
 
     const updated = await updateStop(
       tripId,
@@ -78,7 +79,7 @@ export async function DELETE(
       typeof body.stopId === 'string' ? body.stopId.trim() : '';
     const stopIdFromQuery = searchParams.get('stopId')?.trim() ?? '';
     const stopId = stopIdFromBody || stopIdFromQuery;
-    const actorMemberId = getActorMemberId(req, body) ?? '';
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
 
     const updated = await removeStop(tripId, stopId, actorMemberId);
     return NextResponse.json(updated, { status: 200 });

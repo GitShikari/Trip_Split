@@ -67,24 +67,29 @@ Let $m$ be the count of members with `netMinor !== 0`:
 | Method & Path | Purpose | Role / Validation |
 |---|---|---|
 | `GET /api/health` | Persistence & status check | Public |
-| `GET /api/trips` | List public/demo trips (auto-seeds on empty DB) | Public |
-| `POST /api/trips` | Create new trip OR clone fresh demo trip | Zod validated |
-| `POST /api/trips/join` | Join by `joinCode` (records `systemJoinedAt` & `joinedAt`) or reclaim member | Validates code & duplicate name handling |
-| `GET /api/trips/[tripId]` | Full trip, expenses, activities, and computed `TripAnalytics` | Public to trip viewers |
-| `PATCH /api/trips/[tripId]` | Update trip settings, close trip (`status: 'closed'`), reopen trip | **Admin only** |
+| `POST /api/auth/signup` | Register user (`fullName`, `username`, `password`, optional `upiId`) | Sets `HttpOnly` session cookie |
+| `POST /api/auth/login` | Authenticate user via `username` + `password` (`scrypt`) | Sets `HttpOnly` session cookie |
+| `POST /api/auth/demo` | 1-click Demo evaluator login (`@aman`, `@riya`, `@karan`, `@neha`) | Sets `HttpOnly` session cookie |
+| `GET / PATCH /api/auth/me` | Fetch current session user or update `upiId` / `fullName` | `GET` public; `PATCH` authenticated |
+| `POST /api/auth/logout` | Clear session cookie | Public |
+| `GET /api/trips` | List demo trips + authenticated user's trips (auto-seeds on empty DB) | Scoped by `viewerUserId` |
+| `POST /api/trips` | Create new trip (**Auth required**) OR clone fresh demo trip | Zod validated; binds Admin to session user |
+| `POST /api/trips/join` | Join by `joinCode` (real trips require auth) or demo guest/reclaim | Prevents duplicate username/member joins |
+| `GET /api/trips/[tripId]` | Full trip, expenses, activities, and computed `TripAnalytics` | Non-demo UI locks workspace to session member |
+| `PATCH /api/trips/[tripId]` | Update trip settings, close trip (`status: 'closed'`), reopen trip | **Admin only** (actor verified vs session) |
 | `GET /api/trips/[tripId]/sync` | Lightweight `{ revision, updatedAt }` check (`?sinceRev=N`) | Polled every 2.5s |
-| `PATCH /api/trips/[tripId]/members/[memberId]` | Mark left (`leftAt`), reactivate, change `joinedAt` or `role` | **Admin only** |
+| `PATCH /api/trips/[tripId]/members/[memberId]` | Self UPI edit, self leave, or Admin update (`leftAt`, reactivate, `joinedAt`, `role`) | Self / **Admin** + **Debt-Clearance Exit Guard** (blocks exit on `pending` / `in_review` debt) |
 | `POST/PATCH/DELETE /api/trips/[tripId]/stops` | Add (with optional `afterStopId`), edit, change mode, delete stop | Any active member |
 | `POST /api/trips/[tripId]/stops/reorder` | Atomic stop sequence reorder | Any active member |
 | `POST /api/trips/[tripId]/expenses` | Add expense with server split & late-joiner/override checks | Any active member (override: **Admin only**) |
 | `PATCH/DELETE /api/trips/[tripId]/expenses/[expenseId]` | Edit or delete expense | Creator or **Admin** |
-| `POST /api/trips/[tripId]/settlements` | Toggle settlement transfer paid status | Any active member |
+| `POST /api/trips/[tripId]/settlements` | Two-party settlement state transition (`mark_paid`, `undo_mark_paid`, `confirm_received`, `reject_payment`) | Debtor (`fromMemberId`) vs Creditor (`toMemberId`) enforced |
 | `GET /api/trips/[tripId]/suggestions` | Stop places, food & inter-stop travel time (Gemini + offline fallback) | Public |
 
 ---
 
 ## 5. Security, Environment & Deployment Checklist
-- `.env.local` holds `MONGODB_URI` and optional `GEMINI_API_KEY`; strictly excluded via `.gitignore`.
+- `.env.local` holds `MONGODB_URI`, `AUTH_SECRET`, and optional `GEMINI_API_KEY`; strictly excluded via `.gitignore`.
 - `.env.example` documents all variables with safe placeholders.
 - **No secrets in terminal output or chat**: Follow `credentials/SKILL.md` when inspecting or prompting for credentials.
-- **Production Deployment**: Push clean repo to GitHub, deploy to Vercel (`vercel --prod`) with `MONGODB_URI` configured in Vercel Production env vars, and verify `/api/health` & full user flow on live URL.
+- **Production Deployment**: Push clean repo to GitHub, deploy to Vercel (`vercel --prod`) with `MONGODB_URI`, `AUTH_SECRET`, and `GEMINI_API_KEY` configured in Vercel env vars, and verify `/api/health`, `/api/auth/*` & full user flow on live URL.

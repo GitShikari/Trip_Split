@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { updateMember } from '@/lib/repository';
-import { handleApiError, readJsonBody, withActorMemberId } from '../../../../_utils';
+import {
+  handleApiError,
+  readJsonBody,
+  resolveAuthorizedTripActor,
+} from '../../../../_utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +23,8 @@ export async function PATCH(
   try {
     const { tripId, memberId } = await context.params;
     const body = await readJsonBody(req);
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
 
     const updated = await updateMember(
       tripId,

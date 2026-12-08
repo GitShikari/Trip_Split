@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createTrip, listTripSummaries } from '@/lib/repository';
 import { buildDemoTripsData } from '@/lib/seed';
-import { handleApiError, readJsonBody } from '../_utils';
+import {
+  getOptionalAuthUser,
+  handleApiError,
+  readJsonBody,
+  requireAuthUser,
+} from '../_utils';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/trips
- * Lists summary cards for all available trips (auto-seeding demos if needed).
+ * Lists summary cards for demo trips plus any trips the authenticated user belongs to.
  */
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
-    const trips = await listTripSummaries();
+    const user = await getOptionalAuthUser(req);
+    const trips = await listTripSummaries(user?.userId ?? null);
     return NextResponse.json({ trips }, { status: 200 });
   } catch (err) {
     return handleApiError(err);
@@ -20,15 +26,19 @@ export async function GET(): Promise<NextResponse> {
 
 /**
  * POST /api/trips
- * Creates a brand-new trip or clones an editable copy from a demo slug.
+ * Creates a brand-new trip (requires authentication) or clones an editable copy from a demo slug.
  */
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const body = await readJsonBody(req);
     let inputPayload: Record<string, unknown> = body;
+    const isClone =
+      typeof body.cloneDemoSlug === 'string' && body.cloneDemoSlug.trim().length > 0;
 
-    if (typeof body.cloneDemoSlug === 'string' && body.cloneDemoSlug.trim().length > 0) {
-      const slug = body.cloneDemoSlug.trim();
+    const user = isClone ? await getOptionalAuthUser(req) : await requireAuthUser(req);
+
+    if (isClone) {
+      const slug = String(body.cloneDemoSlug).trim();
       const demoTrip = buildDemoTripsData().trips.find((t) => t.demoSlug === slug);
       const adminMember =
         demoTrip?.members.find((m) => m.role === 'admin') ?? demoTrip?.members[0];
@@ -42,7 +52,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         startDate: body.startDate ?? demoTrip?.startDate ?? '2026-12-01',
         endDate: body.endDate ?? demoTrip?.endDate ?? '2026-12-05',
         baseCurrency: body.baseCurrency ?? demoTrip?.baseCurrency ?? 'INR',
-        creatorName: body.creatorName ?? adminMember?.name ?? 'Host',
+        creatorName: body.creatorName ?? user?.fullName ?? adminMember?.name ?? 'Host',
         initialTravelMode: body.initialTravelMode ?? 'car',
         ...body,
         cloneDemoSlug: slug,
@@ -50,7 +60,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const hydrated = await createTrip(
-      inputPayload as unknown as Parameters<typeof createTrip>[0]
+      inputPayload as unknown as Parameters<typeof createTrip>[0],
+      user
     );
     return NextResponse.json(hydrated, { status: 201 });
   } catch (err) {

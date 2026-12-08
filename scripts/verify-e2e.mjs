@@ -25,7 +25,26 @@ async function fetchWithCheck(path, options = {}) {
   return res;
 }
 
-async function requestJson(path, expectedStatus, options = {}) {
+const RUN_TAG = Date.now().toString(36);
+let userSeq = 1;
+
+function extractSessionCookie(res) {
+  const rawList =
+    typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : res.headers.get('set-cookie')
+        ? [res.headers.get('set-cookie')]
+        : [];
+  for (const raw of rawList) {
+    const match = /tripsplit_session=([^;]+)/.exec(String(raw));
+    if (match) {
+      return `tripsplit_session=${match[1]}`;
+    }
+  }
+  return '';
+}
+
+async function requestJsonWithRes(path, expectedStatus, options = {}) {
   const res = await fetchWithCheck(path, options);
   const text = await res.text();
   let json = null;
@@ -41,7 +60,39 @@ async function requestJson(path, expectedStatus, options = {}) {
     expectedStatus,
     `HTTP status mismatch for ${options.method || 'GET'} ${path}: expected ${expectedStatus}, got ${res.status}. Body: ${text.slice(0, 400)}`
   );
+  return { json, res, cookie: extractSessionCookie(res) };
+}
+
+async function requestJson(path, expectedStatus, options = {}) {
+  const { json } = await requestJsonWithRes(path, expectedStatus, options);
   return json;
+}
+
+async function signupTestUser({ fullName, username, password = 'Password123!', upiId } = {}) {
+  const idx = userSeq++;
+  const uname =
+    username || `${String(fullName || 'user').toLowerCase().replace(/[^a-z0-9]/g, '')}_${RUN_TAG}_${idx}`;
+  const { json, cookie } = await requestJsonWithRes('/api/auth/signup', 201, {
+    method: 'POST',
+    body: JSON.stringify({
+      fullName: fullName || `Traveler ${idx}`,
+      username: uname,
+      password,
+      ...(upiId !== undefined ? { upiId } : {}),
+    }),
+  });
+  assert.ok(cookie, `Expected session cookie on signup for ${uname}`);
+  assert.equal(json.user.username, uname);
+  return { user: json.user, cookie, headers: { Cookie: cookie } };
+}
+
+async function demoLoginUser(username) {
+  const { json, cookie } = await requestJsonWithRes('/api/auth/demo', 200, {
+    method: 'POST',
+    body: JSON.stringify({ username }),
+  });
+  assert.ok(cookie, `Expected session cookie on demo login for ${username}`);
+  return { user: json.user, cookie, headers: { Cookie: cookie } };
 }
 
 async function requestHtml(path) {
@@ -67,16 +118,18 @@ async function requestHtml(path) {
   return html;
 }
 
-async function createTrip(payload) {
+async function createTrip(payload, headers = {}) {
   return requestJson('/api/trips', 201, {
     method: 'POST',
+    headers,
     body: JSON.stringify(payload),
   });
 }
 
-async function joinTrip(payload) {
+async function joinTrip(payload, headers = {}) {
   return requestJson('/api/trips/join', 200, {
     method: 'POST',
+    headers,
     body: JSON.stringify(payload),
   });
 }
@@ -147,17 +200,25 @@ async function runSuite2HealthAndDemos() {
 async function runSuite3RajasthanScenario() {
   logStep('Suite 3: Full 9-Step Section 9 Rajasthan Trip Created Fresh Over HTTP');
 
+  const amanAuth = await demoLoginUser('aman');
+  const riyaAuth = await demoLoginUser('riya');
+  const karanAuth = await demoLoginUser('karan');
+  const nehaAuth = await demoLoginUser('neha');
+
   // Step 1: Aman creates Rajasthan Trip (Delhi -> Udaipur, initialTravelMode: bus), adds Jaipur (train) & Pushkar (car)
-  const created = await createTrip({
-    name: 'Rajasthan Trip Fresh E2E',
-    origin: 'Delhi',
-    destination: 'Udaipur',
-    startDate: '2026-12-10',
-    endDate: '2026-12-15',
-    baseCurrency: 'INR',
-    creatorName: 'Aman',
-    initialTravelMode: 'bus',
-  });
+  const created = await createTrip(
+    {
+      name: 'Rajasthan Trip Fresh E2E',
+      origin: 'Delhi',
+      destination: 'Udaipur',
+      startDate: '2026-12-10',
+      endDate: '2026-12-15',
+      baseCurrency: 'INR',
+      creatorName: 'Aman',
+      initialTravelMode: 'bus',
+    },
+    amanAuth.headers
+  );
   const tripId = created.trip.tripId;
   const joinCode = created.trip.joinCode;
   const amanId = created.trip.members[0].memberId;
@@ -167,6 +228,7 @@ async function runSuite3RajasthanScenario() {
   const delhiStopId = created.trip.stops[0].stopId;
   const withJaipur = await requestJson(`/api/trips/${tripId}/stops`, 201, {
     method: 'POST',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       name: 'Jaipur',
@@ -179,6 +241,7 @@ async function runSuite3RajasthanScenario() {
 
   const withPushkar = await requestJson(`/api/trips/${tripId}/stops`, 201, {
     method: 'POST',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       name: 'Pushkar',
@@ -194,20 +257,26 @@ async function runSuite3RajasthanScenario() {
   pass(`Step 1: Created fresh trip ${tripId} (${joinCode}) with Delhi->Jaipur(train)->Pushkar(car)->Udaipur(bus)`);
 
   // Step 2: Riya & Karan join Day 1 (2026-12-10)
-  const riyaJoined = await joinTrip({
-    joinCode,
-    name: 'Riya',
-    joinedAt: '2026-12-10',
-  });
+  const riyaJoined = await joinTrip(
+    {
+      joinCode,
+      name: 'Riya',
+      joinedAt: '2026-12-10',
+    },
+    riyaAuth.headers
+  );
   const riyaId = riyaJoined.joinedMember.memberId;
   assert.equal(riyaJoined.alreadyMember, false);
   assert.equal(riyaJoined.joinedMember.joinedAt, '2026-12-10');
 
-  const karanJoined = await joinTrip({
-    joinCode,
-    name: 'Karan',
-    joinedAt: '2026-12-10',
-  });
+  const karanJoined = await joinTrip(
+    {
+      joinCode,
+      name: 'Karan',
+      joinedAt: '2026-12-10',
+    },
+    karanAuth.headers
+  );
   const karanId = karanJoined.joinedMember.memberId;
   assert.equal(karanJoined.alreadyMember, false);
   assert.equal(karanJoined.joinedMember.joinedAt, '2026-12-10');
@@ -216,6 +285,7 @@ async function runSuite3RajasthanScenario() {
   // Step 3: Aman logs ₹9,000 fixed hotel (900000 paise) split equally among Aman, Riya, Karan
   const afterHotel = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
     method: 'POST',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       title: 'Jaipur Heritage Stay',
@@ -237,6 +307,7 @@ async function runSuite3RajasthanScenario() {
   // Step 4: Riya logs ₹2,400 dinner (240000 paise) split equally among Aman, Riya, Karan
   const afterDinner = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
     method: 'POST',
+    headers: riyaAuth.headers,
     body: JSON.stringify({
       actorMemberId: riyaId,
       title: 'Chokhi Dhani Dinner',
@@ -258,6 +329,7 @@ async function runSuite3RajasthanScenario() {
   // Step 5: Insert Ajmer after Jaipur + change travel mode
   const withAjmer = await requestJson(`/api/trips/${tripId}/stops`, 201, {
     method: 'POST',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       name: 'Ajmer',
@@ -275,6 +347,7 @@ async function runSuite3RajasthanScenario() {
   // Change travel mode on Ajmer (car -> train) & verify Pushkar stop unchanged
   const withModeChanged = await requestJson(`/api/trips/${tripId}/stops`, 200, {
     method: 'PATCH',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       stopId: ajmerStop.stopId,
@@ -307,11 +380,14 @@ async function runSuite3RajasthanScenario() {
   pass('Step 5: Inserted Ajmer after Jaipur & changed travelModeFromPrev car -> train across reload');
 
   // Step 6: Neha joins Day 4 (2026-12-13)
-  const nehaJoined = await joinTrip({
-    joinCode,
-    name: 'Neha',
-    joinedAt: '2026-12-13',
-  });
+  const nehaJoined = await joinTrip(
+    {
+      joinCode,
+      name: 'Neha',
+      joinedAt: '2026-12-13',
+    },
+    nehaAuth.headers
+  );
   const nehaId = nehaJoined.joinedMember.memberId;
   assert.equal(nehaJoined.alreadyMember, false);
   assert.equal(nehaJoined.joinedMember.joinedAt, '2026-12-13');
@@ -322,6 +398,7 @@ async function runSuite3RajasthanScenario() {
   // Step 7: Karan logs ₹1,200 scooter rental (120000 paise) split 4 ways on Day 4
   const afterScooter = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
     method: 'POST',
+    headers: karanAuth.headers,
     body: JSON.stringify({
       actorMemberId: karanId,
       title: 'Scooter Rental in Pushkar',
@@ -368,9 +445,10 @@ async function runSuite3RajasthanScenario() {
     'Step 8: Exact math verified -> total=1260000, Aman=+490000, Riya=-170000, Karan=-290000, Neha=-30000 (consumed=30000)'
   );
 
-  // Step 9: Admin closes trip -> verify exact 3 transfers
+  // Step 9: Admin closes trip -> verify exact 3 transfers & recipient UPI ID
   const closed = await requestJson(`/api/trips/${tripId}`, 200, {
     method: 'PATCH',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       status: 'closed',
@@ -380,19 +458,40 @@ async function runSuite3RajasthanScenario() {
   assert.equal(closed.analytics.settlements.length, 3);
 
   const simplified = closed.analytics.settlements.map((t) => ({
-    from: t.fromName,
-    to: t.toName,
+    fromMemberId: t.fromMemberId,
+    toMemberId: t.toMemberId,
     amountMinor: t.amountMinor,
+    toUpiId: t.toUpiId,
+    status: t.status,
   }));
   assert.deepEqual(simplified, [
-    { from: 'Karan', to: 'Aman', amountMinor: 290000 },
-    { from: 'Riya', to: 'Aman', amountMinor: 170000 },
-    { from: 'Neha', to: 'Aman', amountMinor: 30000 },
+    {
+      fromMemberId: karanId,
+      toMemberId: amanId,
+      amountMinor: 290000,
+      toUpiId: 'aman.sharma@oksbi',
+      status: 'pending',
+    },
+    {
+      fromMemberId: riyaId,
+      toMemberId: amanId,
+      amountMinor: 170000,
+      toUpiId: 'aman.sharma@oksbi',
+      status: 'pending',
+    },
+    {
+      fromMemberId: nehaId,
+      toMemberId: amanId,
+      amountMinor: 30000,
+      toUpiId: 'aman.sharma@oksbi',
+      status: 'pending',
+    },
   ]);
 
   // Confirm closed trip rejects new expenses with 400
   await requestJson(`/api/trips/${tripId}/expenses`, 400, {
     method: 'POST',
+    headers: amanAuth.headers,
     body: JSON.stringify({
       actorMemberId: amanId,
       title: 'Blocked After Close',
@@ -406,39 +505,48 @@ async function runSuite3RajasthanScenario() {
   });
 
   pass(
-    'Step 9: Trip closed -> exact 3 transfers: Karan->Aman 290000, Riya->Aman 170000, Neha->Aman 30000 (and closed trip blocks new expenses)'
+    'Step 9: Trip closed -> exact 3 transfers with Aman UPI (aman.sharma@oksbi) & closed trip blocks new expenses'
   );
 }
 
 async function runSuite4EdgeCases() {
   logStep('Suite 4: All 9 Section 5 Edge Cases Over HTTP');
 
+  const u1 = await signupTestUser({ fullName: 'Edge User One', upiId: 'edge1@okicici' });
+  const u2 = await signupTestUser({ fullName: 'Edge User Two', upiId: 'edge2@okaxis' });
+  const u3 = await signupTestUser({ fullName: 'Edge User Three' });
+  const u4 = await signupTestUser({ fullName: 'Edge User Four' });
+
   // -------------------------------------------------------------------------
   // Edge Case 1: Late joiner (Neha joined Day 4) -> non-admin 403, admin override 201 with isAdminOverride: true
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 1 Late Joiner',
-      origin: 'Delhi',
-      destination: 'Jaipur',
-      startDate: '2026-12-10',
-      endDate: '2026-12-15',
-      baseCurrency: 'INR',
-      creatorName: 'Aman',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 1 Late Joiner',
+        origin: 'Delhi',
+        destination: 'Jaipur',
+        startDate: '2026-12-10',
+        endDate: '2026-12-15',
+        baseCurrency: 'INR',
+        creatorName: 'Aman',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const amanId = created.trip.members[0].memberId;
 
-    const riyaRes = await joinTrip({ joinCode, name: 'Riya', joinedAt: '2026-12-10' });
+    const riyaRes = await joinTrip({ joinCode, name: 'Riya', joinedAt: '2026-12-10' }, u2.headers);
     const riyaId = riyaRes.joinedMember.memberId;
 
-    const nehaRes = await joinTrip({ joinCode, name: 'Neha', joinedAt: '2026-12-13' });
+    const nehaRes = await joinTrip({ joinCode, name: 'Neha', joinedAt: '2026-12-13' }, u3.headers);
     const nehaId = nehaRes.joinedMember.memberId;
 
     // Non-admin Riya attempts to include late-joiner Neha in Day 1 expense -> 403
     const errNonAdmin = await requestJson(`/api/trips/${tripId}/expenses`, 403, {
       method: 'POST',
+      headers: u2.headers,
       body: JSON.stringify({
         actorMemberId: riyaId,
         title: 'Day 1 Tea with Late Joiner',
@@ -455,6 +563,7 @@ async function runSuite4EdgeCases() {
     // Non-admin Riya attempting adminOverrideMemberIds -> still 403
     await requestJson(`/api/trips/${tripId}/expenses`, 403, {
       method: 'POST',
+      headers: u2.headers,
       body: JSON.stringify({
         actorMemberId: riyaId,
         title: 'Day 1 Tea Override Spoof',
@@ -471,6 +580,7 @@ async function runSuite4EdgeCases() {
     // Admin Aman without explicit adminOverrideMemberIds -> 403
     await requestJson(`/api/trips/${tripId}/expenses`, 403, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: amanId,
         title: 'Day 1 Tea Without Override Flag',
@@ -486,6 +596,7 @@ async function runSuite4EdgeCases() {
     // Admin Aman with explicit adminOverrideMemberIds -> 201 and isAdminOverride: true on Neha's split
     const overridden = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: amanId,
         title: 'Day 1 Pre-Booked Pass Override',
@@ -511,28 +622,32 @@ async function runSuite4EdgeCases() {
   // Edge Case 2: Early leaver (PATCH /members/[id] setting leftAt Day 3) -> blocked 403 Day 4 unless Admin overrides
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 2 Early Leaver',
-      origin: 'Mumbai',
-      destination: 'Goa',
-      startDate: '2026-11-20',
-      endDate: '2026-11-24',
-      baseCurrency: 'INR',
-      creatorName: 'Vikram',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 2 Early Leaver',
+        origin: 'Mumbai',
+        destination: 'Goa',
+        startDate: '2026-11-20',
+        endDate: '2026-11-24',
+        baseCurrency: 'INR',
+        creatorName: 'Vikram',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const vikramId = created.trip.members[0].memberId;
 
-    const ananyaRes = await joinTrip({ joinCode, name: 'Ananya', joinedAt: '2026-11-20' });
+    const ananyaRes = await joinTrip({ joinCode, name: 'Ananya', joinedAt: '2026-11-20' }, u2.headers);
     const ananyaId = ananyaRes.joinedMember.memberId;
 
-    const meeraRes = await joinTrip({ joinCode, name: 'Meera', joinedAt: '2026-11-20' });
+    const meeraRes = await joinTrip({ joinCode, name: 'Meera', joinedAt: '2026-11-20' }, u3.headers);
     const meeraId = meeraRes.joinedMember.memberId;
 
-    // Admin marks Meera left on Day 3 (2026-11-22)
+    // Admin marks Meera left on Day 3 (2026-11-22) while debts = 0
     const afterLeave = await requestJson(`/api/trips/${tripId}/members/${meeraId}`, 200, {
       method: 'PATCH',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: vikramId,
         leftAt: '2026-11-22',
@@ -546,6 +661,7 @@ async function runSuite4EdgeCases() {
     // Day 3 (2026-11-22) inclusive bound -> allowed (201)
     await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: vikramId,
         title: 'Day 3 Farewell Brunch',
@@ -561,6 +677,7 @@ async function runSuite4EdgeCases() {
     // Day 4 (2026-11-23) non-admin including Meera -> 403
     const errNonAdminDay4 = await requestJson(`/api/trips/${tripId}/expenses`, 403, {
       method: 'POST',
+      headers: u2.headers,
       body: JSON.stringify({
         actorMemberId: ananyaId,
         title: 'Day 4 Dinner Including Meera',
@@ -577,6 +694,7 @@ async function runSuite4EdgeCases() {
     // Day 4 admin WITHOUT override -> 403
     await requestJson(`/api/trips/${tripId}/expenses`, 403, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: vikramId,
         title: 'Day 4 Dinner Without Override',
@@ -592,6 +710,7 @@ async function runSuite4EdgeCases() {
     // Day 4 admin WITH override -> 201 and isAdminOverride: true
     const overrideRes = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: vikramId,
         title: 'Day 4 Shared Damage Deposit',
@@ -616,24 +735,28 @@ async function runSuite4EdgeCases() {
   // Edge Case 3: Partial subset split -> non-participants have 0 impact
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 3 Subset Split',
-      origin: 'Pune',
-      destination: 'Lonavala',
-      startDate: '2026-12-01',
-      endDate: '2026-12-03',
-      baseCurrency: 'INR',
-      creatorName: 'A',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 3 Subset Split',
+        origin: 'Pune',
+        destination: 'Lonavala',
+        startDate: '2026-12-01',
+        endDate: '2026-12-03',
+        baseCurrency: 'INR',
+        creatorName: 'A',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const aId = created.trip.members[0].memberId;
-    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const dId = (await joinTrip({ joinCode, name: 'D', joinedAt: '2026-12-01' })).joinedMember.memberId;
+    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' }, u2.headers)).joinedMember.memberId;
+    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' }, u3.headers)).joinedMember.memberId;
+    const dId = (await joinTrip({ joinCode, name: 'D', joinedAt: '2026-12-01' }, u4.headers)).joinedMember.memberId;
 
     const afterSubset = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: aId,
         title: 'Two-person Kayak Rental',
@@ -661,23 +784,27 @@ async function runSuite4EdgeCases() {
   // Edge Case 4: Same person pays & included in split -> self-share cancels cleanly
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 4 Self Share',
-      origin: 'Bengaluru',
-      destination: 'Mysuru',
-      startDate: '2026-12-01',
-      endDate: '2026-12-03',
-      baseCurrency: 'INR',
-      creatorName: 'A',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 4 Self Share',
+        origin: 'Bengaluru',
+        destination: 'Mysuru',
+        startDate: '2026-12-01',
+        endDate: '2026-12-03',
+        baseCurrency: 'INR',
+        creatorName: 'A',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const aId = created.trip.members[0].memberId;
-    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' })).joinedMember.memberId;
+    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' }, u2.headers)).joinedMember.memberId;
+    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' }, u3.headers)).joinedMember.memberId;
 
     const afterShared = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: aId,
         title: 'Highway Toll & Fuel',
@@ -698,6 +825,7 @@ async function runSuite4EdgeCases() {
     // Pure self-paid self-split -> zero net change and zero settlement transfers created
     const afterSolo = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: aId,
         title: 'Solo Coffee',
@@ -720,23 +848,27 @@ async function runSuite4EdgeCases() {
   // Edge Case 5: Uneven amount 10000 (₹100) split among 3 -> splits sum === 10000 (3334+3333+3333)
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 5 Uneven Rounding',
-      origin: 'Kochi',
-      destination: 'Munnar',
-      startDate: '2026-12-01',
-      endDate: '2026-12-03',
-      baseCurrency: 'INR',
-      creatorName: 'M1',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 5 Uneven Rounding',
+        origin: 'Kochi',
+        destination: 'Munnar',
+        startDate: '2026-12-01',
+        endDate: '2026-12-03',
+        baseCurrency: 'INR',
+        creatorName: 'M1',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const m1Id = created.trip.members[0].memberId;
-    const m2Id = (await joinTrip({ joinCode, name: 'M2', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const m3Id = (await joinTrip({ joinCode, name: 'M3', joinedAt: '2026-12-01' })).joinedMember.memberId;
+    const m2Id = (await joinTrip({ joinCode, name: 'M2', joinedAt: '2026-12-01' }, u2.headers)).joinedMember.memberId;
+    const m3Id = (await joinTrip({ joinCode, name: 'M3', joinedAt: '2026-12-01' }, u3.headers)).joinedMember.memberId;
 
     const afterUneven = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: m1Id,
         title: 'Tea Plantation Snacks',
@@ -765,24 +897,28 @@ async function runSuite4EdgeCases() {
   // Edge Case 6: Circular debts A->B->C->A (₹500 each) -> analytics.settlements.length === 0
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 6 Circular Debts',
-      origin: 'Chennai',
-      destination: 'Pondicherry',
-      startDate: '2026-12-01',
-      endDate: '2026-12-03',
-      baseCurrency: 'INR',
-      creatorName: 'A',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 6 Circular Debts',
+        origin: 'Chennai',
+        destination: 'Pondicherry',
+        startDate: '2026-12-01',
+        endDate: '2026-12-03',
+        baseCurrency: 'INR',
+        creatorName: 'A',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const aId = created.trip.members[0].memberId;
-    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' })).joinedMember.memberId;
+    const bId = (await joinTrip({ joinCode, name: 'B', joinedAt: '2026-12-01' }, u2.headers)).joinedMember.memberId;
+    const cId = (await joinTrip({ joinCode, name: 'C', joinedAt: '2026-12-01' }, u3.headers)).joinedMember.memberId;
 
     // A owes B ₹500
     await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u2.headers,
       body: JSON.stringify({
         actorMemberId: bId,
         title: 'B pays for A',
@@ -797,6 +933,7 @@ async function runSuite4EdgeCases() {
     // B owes C ₹500
     await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u3.headers,
       body: JSON.stringify({
         actorMemberId: cId,
         title: 'C pays for B',
@@ -811,6 +948,7 @@ async function runSuite4EdgeCases() {
     // C owes A ₹500
     const afterCircle = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: aId,
         title: 'A pays for C',
@@ -835,21 +973,24 @@ async function runSuite4EdgeCases() {
   // Edge Case 7: Concurrent Promise.all (6 expenses + 2 stop mutations simultaneously) -> 0 failures
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 7 Concurrency',
-      origin: 'Delhi',
-      destination: 'Udaipur',
-      startDate: '2026-12-01',
-      endDate: '2026-12-05',
-      baseCurrency: 'INR',
-      creatorName: 'U1',
-      initialTravelMode: 'car',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 7 Concurrency',
+        origin: 'Delhi',
+        destination: 'Udaipur',
+        startDate: '2026-12-01',
+        endDate: '2026-12-05',
+        baseCurrency: 'INR',
+        creatorName: 'U1',
+        initialTravelMode: 'car',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const joinCode = created.trip.joinCode;
     const u1Id = created.trip.members[0].memberId;
-    const u2Id = (await joinTrip({ joinCode, name: 'U2', joinedAt: '2026-12-01' })).joinedMember.memberId;
-    const u3Res = await joinTrip({ joinCode, name: 'U3', joinedAt: '2026-12-01' });
+    const u2Id = (await joinTrip({ joinCode, name: 'U2', joinedAt: '2026-12-01' }, u2.headers)).joinedMember.memberId;
+    const u3Res = await joinTrip({ joinCode, name: 'U3', joinedAt: '2026-12-01' }, u3.headers);
     const u3Id = u3Res.joinedMember.memberId;
     const delhiStopId = created.trip.stops[0].stopId;
     const udaipurStopId = created.trip.stops[1].stopId;
@@ -858,6 +999,7 @@ async function runSuite4EdgeCases() {
     const expenseRequests = [1, 2, 3, 4, 5, 6].map((idx) =>
       requestJson(`/api/trips/${tripId}/expenses`, 201, {
         method: 'POST',
+        headers: idx % 2 === 0 ? u2.headers : u1.headers,
         body: JSON.stringify({
           actorMemberId: idx % 2 === 0 ? u2Id : u1Id,
           title: `Concurrent Expense ${idx}`,
@@ -873,6 +1015,7 @@ async function runSuite4EdgeCases() {
 
     const stopInsertRequest = requestJson(`/api/trips/${tripId}/stops`, 201, {
       method: 'POST',
+      headers: u2.headers,
       body: JSON.stringify({
         actorMemberId: u2Id,
         name: 'Jaipur',
@@ -883,6 +1026,7 @@ async function runSuite4EdgeCases() {
 
     const stopModePatchRequest = requestJson(`/api/trips/${tripId}/stops`, 200, {
       method: 'PATCH',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: u1Id,
         stopId: udaipurStopId,
@@ -920,16 +1064,19 @@ async function runSuite4EdgeCases() {
   // and travel mode change between two stops persists across reloads
   // -------------------------------------------------------------------------
   {
-    const created = await createTrip({
-      name: 'Edge Case 8 & 9 Route & Mode',
-      origin: 'Delhi',
-      destination: 'Udaipur',
-      startDate: '2026-12-01',
-      endDate: '2026-12-05',
-      baseCurrency: 'INR',
-      creatorName: 'Host',
-      initialTravelMode: 'car',
-    });
+    const created = await createTrip(
+      {
+        name: 'Edge Case 8 & 9 Route & Mode',
+        origin: 'Delhi',
+        destination: 'Udaipur',
+        startDate: '2026-12-01',
+        endDate: '2026-12-05',
+        baseCurrency: 'INR',
+        creatorName: 'Host',
+        initialTravelMode: 'car',
+      },
+      u1.headers
+    );
     const tripId = created.trip.tripId;
     const hostId = created.trip.members[0].memberId;
     const delhiId = created.trip.stops[0].stopId;
@@ -940,6 +1087,7 @@ async function runSuite4EdgeCases() {
 
     const withJaipur = await requestJson(`/api/trips/${tripId}/stops`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: hostId,
         name: 'Jaipur',
@@ -951,6 +1099,7 @@ async function runSuite4EdgeCases() {
 
     const withAjmer = await requestJson(`/api/trips/${tripId}/stops`, 201, {
       method: 'POST',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: hostId,
         name: 'Ajmer',
@@ -980,6 +1129,7 @@ async function runSuite4EdgeCases() {
     const durationBefore = withAjmer.trip.stops.find((s) => s.stopId === ajmerId).durationFromPrevMin;
     await requestJson(`/api/trips/${tripId}/stops`, 200, {
       method: 'PATCH',
+      headers: u1.headers,
       body: JSON.stringify({
         actorMemberId: hostId,
         stopId: ajmerId,
@@ -1011,12 +1161,290 @@ async function runSuite4EdgeCases() {
   }
 }
 
+async function runSuite5AuthUpiTwoPartyAndDebtExit() {
+  logStep('Suite 5: Auth Signup/Login, Anti-Impersonation, Per-User UPI, Two-Party Settlement & Debt Exit Guard');
+
+  // 1. Signup, duplicate 409, wrong password 401, login, /api/auth/me GET/PATCH, logout
+  const customUsername = `priya_${RUN_TAG}`;
+  const priya = await signupTestUser({
+    fullName: 'Priya Nair',
+    username: customUsername,
+    password: 'Secret@2026',
+    upiId: 'priya.nair@oksbi',
+  });
+  assert.equal(priya.user.fullName, 'Priya Nair');
+  assert.equal(priya.user.upiId, 'priya.nair@oksbi');
+
+  await requestJson('/api/auth/signup', 409, {
+    method: 'POST',
+    body: JSON.stringify({
+      fullName: 'Duplicate Priya',
+      username: customUsername,
+      password: 'Secret@2026',
+    }),
+  });
+
+  await requestJson('/api/auth/login', 401, {
+    method: 'POST',
+    body: JSON.stringify({
+      username: customUsername,
+      password: 'WrongPassword1',
+    }),
+  });
+
+  const loggedIn = await requestJsonWithRes('/api/auth/login', 200, {
+    method: 'POST',
+    body: JSON.stringify({
+      username: customUsername,
+      password: 'Secret@2026',
+    }),
+  });
+  assert.ok(loggedIn.cookie);
+
+  const meRes = await requestJson('/api/auth/me', 200, { headers: priya.headers });
+  assert.equal(meRes.user.username, customUsername);
+
+  const updatedMe = await requestJson('/api/auth/me', 200, {
+    method: 'PATCH',
+    headers: priya.headers,
+    body: JSON.stringify({ upiId: 'priya.pay@ybl' }),
+  });
+  assert.equal(updatedMe.user.upiId, 'priya.pay@ybl');
+
+  const dev = await signupTestUser({
+    fullName: 'Dev Patel',
+    username: `dev_${RUN_TAG}`,
+    password: 'Secret@2026',
+  });
+
+  const logoutRes = await requestJsonWithRes('/api/auth/logout', 200, {
+    method: 'POST',
+    headers: dev.headers,
+  });
+  assert.ok(logoutRes.json.ok);
+  const reLoggedDev = await requestJsonWithRes('/api/auth/login', 200, {
+    method: 'POST',
+    body: JSON.stringify({
+      username: `dev_${RUN_TAG}`,
+      password: 'Secret@2026',
+    }),
+  });
+  const devHeaders = { Cookie: reLoggedDev.cookie };
+  pass('Auth lifecycle: signup, duplicate 409, wrong password 401, login, /api/auth/me PATCH UPI, and logout verified');
+
+  // 2. Unauthenticated blocks & visibility isolation
+  await requestJson('/api/trips', 401, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Unauth Blocked Trip',
+      origin: 'Delhi',
+      destination: 'Agra',
+      startDate: '2026-12-01',
+      endDate: '2026-12-03',
+      baseCurrency: 'INR',
+      creatorName: 'Ghost',
+    }),
+  });
+
+  const tripCreated = await createTrip(
+    {
+      name: 'Two-Party UPI Settlement Trip',
+      origin: 'Mumbai',
+      destination: 'Coorg',
+      startDate: '2026-12-01',
+      endDate: '2026-12-04',
+      baseCurrency: 'INR',
+    },
+    priya.headers
+  );
+  const tripId = tripCreated.trip.tripId;
+  const joinCode = tripCreated.trip.joinCode;
+  const priyaMemberId = tripCreated.trip.members[0].memberId;
+  assert.equal(tripCreated.trip.members[0].upiId, 'priya.pay@ybl');
+
+  await requestJson('/api/trips/join', 401, {
+    method: 'POST',
+    body: JSON.stringify({
+      joinCode,
+      name: 'Unauth Guest',
+      joinedAt: '2026-12-01',
+    }),
+  });
+
+  // Priya sees her private trip, Dev does not before joining
+  const devTripsBefore = await requestJson('/api/trips', 200, { headers: devHeaders });
+  assert.equal(devTripsBefore.trips.some((t) => t.tripId === tripId), false);
+
+  const devJoined = await joinTrip(
+    { joinCode, joinedAt: '2026-12-01' },
+    devHeaders
+  );
+  const devMemberId = devJoined.joinedMember.memberId;
+
+  // Impersonation check: Dev passing actorMemberId = Priya -> 403
+  await requestJson(`/api/trips/${tripId}/expenses`, 403, {
+    method: 'POST',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      title: 'Impersonation Attempt',
+      amountMinor: 50000,
+      category: 'food',
+      expenseDate: '2026-12-01',
+      paidByMemberId: priyaMemberId,
+      splitType: 'equal',
+      participantMemberIds: [priyaMemberId, devMemberId],
+    }),
+  });
+  pass('Security & isolation: 401 unauth create/join, private trip list scoping, and 403 anti-impersonation enforced');
+
+  // 3. Expense creates ₹500 debt (Dev -> Priya) with Priya's UPI ID
+  const afterExpense = await requestJson(`/api/trips/${tripId}/expenses`, 201, {
+    method: 'POST',
+    headers: priya.headers,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      title: 'Coorg Homestay',
+      amountMinor: 100000,
+      category: 'stay',
+      expenseDate: '2026-12-01',
+      paidByMemberId: priyaMemberId,
+      splitType: 'equal',
+      participantMemberIds: [priyaMemberId, devMemberId],
+    }),
+  });
+  const transfer = afterExpense.analytics.settlements[0];
+  assert.equal(transfer.fromMemberId, devMemberId);
+  assert.equal(transfer.toMemberId, priyaMemberId);
+  assert.equal(transfer.amountMinor, 50000);
+  assert.equal(transfer.toUpiId, 'priya.pay@ybl');
+  assert.equal(transfer.status, 'pending');
+  assert.equal(transfer.isPaid, false);
+
+  // 4. Debt-clearance exit guard blocks exit while debt is 'pending' (self & admin)
+  await requestJson(`/api/trips/${tripId}/members/${devMemberId}`, 400, {
+    method: 'PATCH',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      leftAt: '2026-12-03',
+      isActive: false,
+    }),
+  });
+  await requestJson(`/api/trips/${tripId}/members/${devMemberId}`, 400, {
+    method: 'PATCH',
+    headers: priya.headers,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      leftAt: '2026-12-03',
+      isActive: false,
+    }),
+  });
+
+  // 5. Two-party settlement state machine + exit guard during 'in_review'
+  // Creditor cannot mark_paid
+  await requestJson(`/api/trips/${tripId}/settlements`, 403, {
+    method: 'POST',
+    headers: priya.headers,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      transferKey: transfer.key,
+      action: 'mark_paid',
+    }),
+  });
+
+  // Debtor marks paid -> 'in_review'
+  const afterMarkPaid = await requestJson(`/api/trips/${tripId}/settlements`, 200, {
+    method: 'POST',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      transferKey: transfer.key,
+      action: 'mark_paid',
+    }),
+  });
+  assert.equal(afterMarkPaid.analytics.settlements[0].status, 'in_review');
+  assert.equal(afterMarkPaid.analytics.settlements[0].isPaid, false);
+
+  // Debtor cannot self-confirm receipt
+  await requestJson(`/api/trips/${tripId}/settlements`, 403, {
+    method: 'POST',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      transferKey: transfer.key,
+      action: 'confirm_received',
+    }),
+  });
+
+  // Debt-clearance exit guard STILL blocks while 'in_review'
+  await requestJson(`/api/trips/${tripId}/members/${devMemberId}`, 400, {
+    method: 'PATCH',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      leftAt: '2026-12-03',
+      isActive: false,
+    }),
+  });
+
+  // Creditor rejects -> back to 'pending', then debtor marks paid again -> 'in_review', then creditor confirms -> 'settled'
+  const afterReject = await requestJson(`/api/trips/${tripId}/settlements`, 200, {
+    method: 'POST',
+    headers: priya.headers,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      transferKey: transfer.key,
+      action: 'reject_payment',
+    }),
+  });
+  assert.equal(afterReject.analytics.settlements[0].status, 'pending');
+
+  await requestJson(`/api/trips/${tripId}/settlements`, 200, {
+    method: 'POST',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      transferKey: transfer.key,
+      action: 'mark_paid',
+    }),
+  });
+
+  const afterConfirm = await requestJson(`/api/trips/${tripId}/settlements`, 200, {
+    method: 'POST',
+    headers: priya.headers,
+    body: JSON.stringify({
+      actorMemberId: priyaMemberId,
+      transferKey: transfer.key,
+      action: 'confirm_received',
+    }),
+  });
+  assert.equal(afterConfirm.analytics.settlements[0].status, 'settled');
+  assert.equal(afterConfirm.analytics.settlements[0].isPaid, true);
+
+  // 6. Now Dev's debts are settled -> leaving succeeds (200)
+  const afterClearedExit = await requestJson(`/api/trips/${tripId}/members/${devMemberId}`, 200, {
+    method: 'PATCH',
+    headers: devHeaders,
+    body: JSON.stringify({
+      actorMemberId: devMemberId,
+      leftAt: '2026-12-03',
+      isActive: false,
+    }),
+  });
+  const devExited = afterClearedExit.trip.members.find((m) => m.memberId === devMemberId);
+  assert.equal(devExited.isActive, false);
+  assert.equal(devExited.leftAt, '2026-12-03');
+  pass('Per-user UPI, two-party settlement (pending -> in_review -> settled), and debt-clearance exit guard verified end-to-end');
+}
+
 async function main() {
   console.log(`=== TripSplit Full HTTP E2E Verification (${BASE_URL}) ===`);
   await runSuite1Ssr();
   await runSuite2HealthAndDemos();
   await runSuite3RajasthanScenario();
   await runSuite4EdgeCases();
+  await runSuite5AuthUpiTwoPartyAndDebtExit();
   console.log(`\nALL E2E CHECKS PASSED (${passedChecks} assertions/steps verified, 0 failures).`);
 }
 

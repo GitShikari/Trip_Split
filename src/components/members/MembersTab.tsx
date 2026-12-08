@@ -26,10 +26,12 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { formatMoney } from '@/lib/currencies';
 import { formatDisplayDate, getTripDayInfo } from '@/lib/export';
 import type {
   ActivityItem,
   ActivityType,
+  TripAnalytics,
   TripHydratedPayload,
   TripMember,
   TripRecord,
@@ -44,10 +46,12 @@ import {
 export interface MembersTabProps {
   trip: TripRecord;
   activities: ActivityItem[];
+  analytics?: TripAnalytics;
   activeMember: TripMember;
   onTripUpdated: (payload: TripHydratedPayload) => void;
   onOpenInvite: () => void;
   onSwitchActiveMember: (memberId: string) => void;
+  onNavigateToSettle?: () => void;
   onToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -120,10 +124,12 @@ const ACTIVITY_STYLE_MAP: Record<
 export function MembersTab({
   trip,
   activities,
+  analytics,
   activeMember,
   onTripUpdated,
   onOpenInvite,
   onSwitchActiveMember,
+  onNavigateToSettle,
   onToast,
 }: MembersTabProps) {
   const [inlineEditor, setInlineEditor] = useState<{
@@ -292,6 +298,16 @@ export function MembersTab({
           const isMemberAdmin = member.role === 'admin';
           const isBusy = mutatingMemberId === member.memberId;
           const isLastAdmin = isMemberAdmin && adminCount <= 1;
+          const memberUnpaidDebts =
+            analytics?.settlements.filter(
+              (s) => s.fromMemberId === member.memberId && s.status !== 'settled'
+            ) ?? [];
+          const unpaidMinorTotal = memberUnpaidDebts.reduce(
+            (sum, s) => sum + s.amountMinor,
+            0
+          );
+          const hasDebtInReview = memberUnpaidDebts.some((s) => s.status === 'in_review');
+          const canTriggerExit = isAdmin || isYou;
 
           const joinDayInfo = getTripDayInfo(member.joinedAt, trip.startDate);
           const leftDayInfo = member.leftAt
@@ -336,6 +352,11 @@ export function MembersTab({
                         <h3 className="text-base font-bold text-slate-900 truncate">
                           {member.name}
                         </h3>
+                        {member.username && (
+                          <span className="font-mono text-xs text-slate-500">
+                            @{member.username}
+                          </span>
+                        )}
                         {isYou && (
                           <span className="inline-flex items-center rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-bold text-white">
                             (You)
@@ -370,20 +391,22 @@ export function MembersTab({
                     </div>
                   </div>
 
-                  {/* View as Member quick-switch button */}
-                  <button
-                    type="button"
-                    onClick={() => onSwitchActiveMember(member.memberId)}
-                    disabled={isYou}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      isYou
-                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700 cursor-default'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-800'
-                    }`}
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    {isYou ? 'Viewing Now' : 'View as Member'}
-                  </button>
+                  {/* View as Member quick-switch button (Demo Trips only) */}
+                  {trip.isDemo && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchActiveMember(member.memberId)}
+                      disabled={isYou}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        isYou
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700 cursor-default'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-800'
+                      }`}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      {isYou ? 'Viewing Now' : 'View as Member'}
+                    </button>
+                  )}
                 </div>
 
                 {/* Timestamps & Effective Dates */}
@@ -423,28 +446,64 @@ export function MembersTab({
                       {formatIsoTimestamp(member.systemJoinedAt)}
                     </span>
                   </div>
+
+                  {member.upiId && (
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-200/70">
+                      <span className="text-slate-500">Receiving UPI ID</span>
+                      <span className="font-mono text-[11px] font-semibold text-indigo-800">
+                        {member.upiId}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Admin Controls */}
-              {isAdmin && (
+              {/* Member Exit Guard & Admin Controls */}
+              {(isAdmin || (isYou && member.isActive)) && (
                 <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  {member.isActive && memberUnpaidDebts.length > 0 && canTriggerExit && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900">
+                      <span>
+                        Clear{' '}
+                        <strong className="font-mono">
+                          {formatMoney(unpaidMinorTotal, trip.baseCurrency)}
+                        </strong>{' '}
+                        {hasDebtInReview ? '(awaiting recipient confirmation)' : 'in unpaid debts'}{' '}
+                        before leaving.
+                      </span>
+                      {onNavigateToSettle && (
+                        <button
+                          type="button"
+                          onClick={onNavigateToSettle}
+                          className="font-bold text-indigo-800 hover:underline shrink-0"
+                        >
+                          Settle Debts →
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-2 flex-wrap">
                     {member.isActive ? (
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || memberUnpaidDebts.length > 0 || (isMemberAdmin && adminCount <= 1 && isYou && !isAdmin)}
+                        title={
+                          memberUnpaidDebts.length > 0
+                            ? 'Pay and confirm all outstanding debts before leaving this trip'
+                            : undefined
+                        }
                         onClick={() =>
                           isEditorOpen && inlineEditor?.mode === 'left'
                             ? setInlineEditor(null)
                             : openEarlyExitEditor(member)
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <UserMinus className="h-3.5 w-3.5" />
-                        Mark Left / Early Exit
+                        {isYou && !isAdmin ? 'Leave Trip' : 'Mark Left / Early Exit'}
                       </button>
-                    ) : (
+                    ) : isAdmin ? (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -460,46 +519,50 @@ export function MembersTab({
                         <RotateCcw className="h-3.5 w-3.5" />
                         Reactivate
                       </button>
+                    ) : null}
+
+                    {isAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            isEditorOpen && inlineEditor?.mode === 'join'
+                              ? setInlineEditor(null)
+                              : openJoinDateEditor(member)
+                          }
+                          className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50"
+                        >
+                          <Calendar className="h-3.5 w-3.5 text-slate-500" />
+                          Adjust Join Date
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || isLastAdmin}
+                          title={
+                            isLastAdmin
+                              ? 'Cannot demote the last remaining trip admin'
+                              : isMemberAdmin
+                                ? 'Demote to regular member'
+                                : 'Promote to Trip Admin'
+                          }
+                          onClick={() =>
+                            patchMember(
+                              member,
+                              { role: isMemberAdmin ? 'member' : 'admin' },
+                              isMemberAdmin
+                                ? `${member.name} is now a Member`
+                                : `${member.name} is now a Trip Admin`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          {isMemberAdmin ? 'Make Member' : 'Make Admin'}
+                        </button>
+                      </>
                     )}
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        isEditorOpen && inlineEditor?.mode === 'join'
-                          ? setInlineEditor(null)
-                          : openJoinDateEditor(member)
-                      }
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50"
-                    >
-                      <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                      Adjust Join Date
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy || isLastAdmin}
-                      title={
-                        isLastAdmin
-                          ? 'Cannot demote the last remaining trip admin'
-                          : isMemberAdmin
-                            ? 'Demote to regular member'
-                            : 'Promote to Trip Admin'
-                      }
-                      onClick={() =>
-                        patchMember(
-                          member,
-                          { role: isMemberAdmin ? 'member' : 'admin' },
-                          isMemberAdmin
-                            ? `${member.name} is now a Member`
-                            : `${member.name} is now a Trip Admin`
-                        )
-                      }
-                      className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      {isMemberAdmin ? 'Make Member' : 'Make Admin'}
-                    </button>
                   </div>
 
                   {/* Inline Date Popover for Mark Left / Adjust Join Date */}

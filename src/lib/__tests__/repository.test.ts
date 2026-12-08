@@ -202,7 +202,8 @@ describe('db status & repository persistence', () => {
 
     expect(cloned.trip.tripId).not.toBe('trip-rajasthan-demo');
     expect(cloned.trip.joinCode).not.toBe('RAJ2026');
-    expect(cloned.trip.isDemo).toBe(false);
+    expect(cloned.trip.isDemo).toBe(true);
+    expect(cloned.trip.demoSlug).toBeUndefined();
     expect(cloned.trip.status).toBe('active');
     expect(cloned.expenses).toHaveLength(3);
     expect(cloned.analytics.totalTripCostMinor).toBe(1260000);
@@ -422,13 +423,22 @@ describe('db status & repository persistence', () => {
       deleteExpense(tripId, exp.expenseId, bob.memberId)
     ).rejects.toMatchObject({ statusCode: 403 });
 
-    // Admin toggles settlement & closes/reopens trip
+    // Two-party settlement: debtor marks paid (in_review), creditor confirms receipt (settled)
     const transferKey = withOverride.analytics.settlements[0].key;
-    const settled = await toggleSettlement(tripId, {
+    const inReview = await toggleSettlement(tripId, {
       actorMemberId: bob.memberId,
       transferKey,
       isPaid: true,
     });
+    expect(inReview.analytics.settlements[0].status).toBe('in_review');
+    expect(inReview.analytics.settlements[0].isPaid).toBe(false);
+
+    const settled = await toggleSettlement(tripId, {
+      actorMemberId: adminId,
+      transferKey,
+      action: 'confirm_received',
+    });
+    expect(settled.analytics.settlements[0].status).toBe('settled');
     expect(settled.analytics.settlements[0].isPaid).toBe(true);
 
     const closed = await updateTripSettings(tripId, {

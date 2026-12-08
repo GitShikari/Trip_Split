@@ -9,6 +9,8 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  Lock,
+  LogIn,
   MapPin,
   Plus,
   Receipt,
@@ -19,6 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import { SettlementAnalyticsTab } from '@/components/analytics/SettlementAnalyticsTab';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { UserMenu } from '@/components/auth/UserMenu';
 import { ExpensesTab } from '@/components/expenses/ExpensesTab';
 import { LiveBalancesBar } from '@/components/expenses/LiveBalancesBar';
 import { InviteModal } from '@/components/members/InviteModal';
@@ -45,6 +49,7 @@ interface ToastItem {
 export default function TripWorkspacePage() {
   const params = useParams<{ tripId: string }>();
   const tripId = decodeURIComponent(params.tripId || '').trim();
+  const { user, loading: authLoading, openAuthModal } = useAuth();
 
   const [payload, setPayload] = useState<TripHydratedPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -59,6 +64,7 @@ export default function TripWorkspacePage() {
   const toastCounterRef = useRef(1);
   const payloadRef = useRef<TripHydratedPayload | null>(null);
   const initialTabSetRef = useRef(false);
+  const lastAuthUserRef = useRef<string | null | undefined>(undefined);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
@@ -115,6 +121,19 @@ export default function TripWorkspacePage() {
   useEffect(() => {
     fetchFullTrip(false);
   }, [fetchFullTrip]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    const nextUserId = user?.userId ?? null;
+    if (lastAuthUserRef.current === undefined) {
+      lastAuthUserRef.current = nextUserId;
+      return;
+    }
+    if (lastAuthUserRef.current !== nextUserId) {
+      lastAuthUserRef.current = nextUserId;
+      fetchFullTrip(Boolean(payloadRef.current));
+    }
+  }, [authLoading, user?.userId, fetchFullTrip]);
 
   const syncNow = useCallback(async () => {
     const current = payloadRef.current;
@@ -179,8 +198,19 @@ export default function TripWorkspacePage() {
 
   const activeMember = useMemo(() => {
     if (!payload) return null;
-    return resolveActiveMember(payload.trip.members, preferredMemberId);
-  }, [payload, preferredMemberId]);
+    if (!payload.trip.isDemo) {
+      if (!user) return null;
+      return payload.trip.members.find((m) => m.userId === user.userId) ?? null;
+    }
+    if (preferredMemberId) {
+      return resolveActiveMember(payload.trip.members, preferredMemberId);
+    }
+    if (user) {
+      const matched = payload.trip.members.find((m) => m.userId === user.userId);
+      if (matched) return matched;
+    }
+    return resolveActiveMember(payload.trip.members, null);
+  }, [payload, user, preferredMemberId]);
 
   const handleTripUpdated = useCallback(
     (nextPayload: TripHydratedPayload) => {
@@ -220,7 +250,7 @@ export default function TripWorkspacePage() {
     setQuickAddSignal((n) => n + 1);
   };
 
-  if (loading) {
+  if (loading || (payload && !payload.trip.isDemo && authLoading)) {
     return (
       <div className="min-h-screen bg-[#FFFBF5] p-4 sm:p-6">
         <div className="mx-auto max-w-7xl space-y-5">
@@ -232,7 +262,7 @@ export default function TripWorkspacePage() {
     );
   }
 
-  if (error || !payload || !activeMember) {
+  if (error || !payload) {
     return (
       <div className="min-h-screen bg-[#FFFBF5] flex items-center justify-center p-4">
         <div className="max-w-md w-full rounded-3xl border border-rose-200 bg-white p-8 text-center shadow-soft">
@@ -256,6 +286,62 @@ export default function TripWorkspacePage() {
             >
               Retry
             </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeMember) {
+    return (
+      <div className="min-h-screen bg-[#FFFBF5] flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-3xl border border-indigo-200 bg-white p-8 text-center shadow-soft">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h1 className="text-xl font-bold text-indigo-950">
+            {user ? `You are not a member of ${payload.trip.name}` : 'Sign in to access this trip'}
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            {user
+              ? `Signed in as ${user.fullName} (@${user.username}). Join with the trip invite code to add expenses and view member permissions.`
+              : `Members on ${payload.trip.name} sign in with their @username and password so roles, payments, and settlements stay locked to each person.`}
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5">
+            {!user ? (
+              <button
+                type="button"
+                onClick={() =>
+                  openAuthModal({
+                    tab: 'login',
+                    title: `Sign in to open ${payload.trip.name}`,
+                    subtitle: 'Use your @username and password, or create an account first.',
+                    onSuccess: () => fetchFullTrip(false),
+                  })
+                }
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-orange-500 transition-colors"
+              >
+                <LogIn className="h-4 w-4" />
+                Log In / Sign Up
+              </button>
+            ) : (
+              <div className="flex justify-center">
+                <UserMenu />
+              </div>
+            )}
+            <Link
+              href={`/join/${payload.trip.joinCode}`}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-950 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-900 transition-colors"
+            >
+              Join via Invite Code ({payload.trip.joinCode})
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Home
+            </Link>
           </div>
         </div>
       </div>
@@ -330,39 +416,76 @@ export default function TripWorkspacePage() {
 
             {/* Right Controls */}
             <div className="flex flex-wrap items-center gap-2">
-              {/* Active Member Switcher */}
-              <div className="relative">
-                <label className="sr-only" htmlFor="active-member-select">
-                  Active member view
-                </label>
-                <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
+              {trip.isDemo ? (
+                /* Demo Sandbox Switcher */
+                <div className="relative" title="Demo Sandbox: switch member perspectives">
+                  <label className="sr-only" htmlFor="active-member-select">
+                    Active member view
+                  </label>
+                  <div className="flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50/60 px-2.5 py-1.5 text-xs">
+                    <span className="hidden xl:inline rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-orange-800">
+                      Demo Sandbox
+                    </span>
+                    <span
+                      className="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
+                      style={{ backgroundColor: activeMember.avatarColor }}
+                    >
+                      {activeMember.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <select
+                      id="active-member-select"
+                      value={activeMember.memberId}
+                      onChange={(e) => handleSwitchActiveMember(e.target.value)}
+                      className="bg-transparent pr-4 font-semibold text-indigo-950 focus:outline-none appearance-none cursor-pointer"
+                    >
+                      {trip.members.map((m) => (
+                        <option key={m.memberId} value={m.memberId}>
+                          {m.name} ({m.role === 'admin' ? 'Admin' : 'Member'}
+                          {!m.isActive ? ' · Left' : ''})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none -ml-4" />
+                    {activeMember.role === 'admin' && (
+                      <span title="Trip Admin permissions">
+                        <Shield className="h-3.5 w-3.5 text-indigo-600 ml-1" />
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Locked Authenticated Member Identity */
+                <div className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs">
                   <span
                     className="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
                     style={{ backgroundColor: activeMember.avatarColor }}
                   >
                     {activeMember.name.slice(0, 1).toUpperCase()}
                   </span>
-                  <select
-                    id="active-member-select"
-                    value={activeMember.memberId}
-                    onChange={(e) => handleSwitchActiveMember(e.target.value)}
-                    className="bg-transparent pr-4 font-semibold text-indigo-950 focus:outline-none appearance-none cursor-pointer"
+                  <span className="font-semibold text-indigo-950">{activeMember.name}</span>
+                  {activeMember.username && (
+                    <span className="hidden sm:inline font-mono text-[11px] text-indigo-700">
+                      @{activeMember.username}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      activeMember.role === 'admin'
+                        ? 'bg-indigo-950 text-white'
+                        : 'bg-white text-slate-700 border border-slate-200'
+                    }`}
                   >
-                    {trip.members.map((m) => (
-                      <option key={m.memberId} value={m.memberId}>
-                        {m.name} ({m.role === 'admin' ? 'Admin' : 'Member'}
-                        {!m.isActive ? ' · Left' : ''})
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none -ml-4" />
+                    {activeMember.role === 'admin' ? 'Admin' : 'Member'}
+                  </span>
                   {activeMember.role === 'admin' && (
                     <span title="Trip Admin permissions">
-                      <Shield className="h-3.5 w-3.5 text-indigo-600 ml-1" />
+                      <Shield className="h-3.5 w-3.5 text-indigo-600" />
                     </span>
                   )}
                 </div>
-              </div>
+              )}
+
+              <UserMenu compact />
 
               <button
                 type="button"
@@ -500,10 +623,12 @@ export default function TripWorkspacePage() {
           <MembersTab
             trip={trip}
             activities={activities}
+            analytics={analytics}
             activeMember={activeMember}
             onTripUpdated={handleTripUpdated}
             onOpenInvite={() => setIsInviteOpen(true)}
             onSwitchActiveMember={handleSwitchActiveMember}
+            onNavigateToSettle={() => setActiveTab('analytics')}
             onToast={showToast}
           />
         )}

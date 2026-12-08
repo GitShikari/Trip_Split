@@ -13,6 +13,9 @@ const TripMemberSchema = new Schema<TripMember>(
   {
     memberId: { type: String, required: true },
     name: { type: String, required: true, trim: true },
+    userId: { type: String, default: null },
+    username: { type: String, default: null },
+    upiId: { type: String, default: null },
     avatarColor: { type: String, required: true },
     role: { type: String, enum: MEMBER_ROLES, required: true, default: 'member' },
     systemJoinedAt: { type: String, required: true },
@@ -77,6 +80,7 @@ const TripSchema = new Schema<TripRecord>(
     members: { type: [TripMemberSchema], default: [] },
     stops: { type: [RouteStopSchema], default: [] },
     settledTransferKeys: { type: [String], default: [] },
+    inReviewTransferKeys: { type: [String], default: [] },
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
     closedAt: { type: String, default: null },

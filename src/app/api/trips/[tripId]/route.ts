@@ -4,7 +4,11 @@ import {
   getTripHydrated,
   updateTripSettings,
 } from '@/lib/repository';
-import { handleApiError, readJsonBody, withActorMemberId } from '../../_utils';
+import {
+  handleApiError,
+  readJsonBody,
+  resolveAuthorizedTripActor,
+} from '../../_utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +47,8 @@ export async function PATCH(
   try {
     const { tripId } = await context.params;
     const body = await readJsonBody(req);
-    const payload = withActorMemberId(req, body);
+    const actorMemberId = await resolveAuthorizedTripActor(req, tripId, body);
+    const payload = { ...body, actorMemberId };
 
     const updated = await updateTripSettings(
       tripId,

@@ -9,6 +9,7 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  HelpCircle,
   Lock,
   LogIn,
   MapPin,
@@ -23,6 +24,7 @@ import {
 import { SettlementAnalyticsTab } from '@/components/analytics/SettlementAnalyticsTab';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { UserMenu } from '@/components/auth/UserMenu';
+import { DemoRoomTour } from '@/components/demo/DemoRoomTour';
 import { ExpensesTab } from '@/components/expenses/ExpensesTab';
 import { LiveBalancesBar } from '@/components/expenses/LiveBalancesBar';
 import { InviteModal } from '@/components/members/InviteModal';
@@ -32,6 +34,8 @@ import { formatMoney } from '@/lib/currencies';
 import { formatDisplayDate } from '@/lib/export';
 import {
   getStoredMemberId,
+  hasSeenDemoTour,
+  markDemoTourSeen,
   rememberRecentTrip,
   resolveActiveMember,
   setStoredMemberId,
@@ -60,11 +64,13 @@ export default function TripWorkspacePage() {
   const [quickAddSignal, setQuickAddSignal] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [isTourOpen, setIsTourOpen] = useState(false);
 
   const toastCounterRef = useRef(1);
   const payloadRef = useRef<TripHydratedPayload | null>(null);
   const initialTabSetRef = useRef(false);
   const lastAuthUserRef = useRef<string | null | undefined>(undefined);
+  const tourAutoCheckedRef = useRef(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
@@ -211,6 +217,23 @@ export default function TripWorkspacePage() {
     }
     return resolveActiveMember(payload.trip.members, null);
   }, [payload, user, preferredMemberId]);
+
+  useEffect(() => {
+    if (loading || !payload || !activeMember || !payload.trip.isDemo) return;
+    if (tourAutoCheckedRef.current) return;
+    tourAutoCheckedRef.current = true;
+    if (!hasSeenDemoTour()) {
+      const timer = setTimeout(() => {
+        setIsTourOpen(true);
+      }, 450);
+      return () => clearTimeout(timer);
+    }
+  }, [loading, payload, activeMember]);
+
+  const handleCloseTour = useCallback(() => {
+    markDemoTourSeen();
+    setIsTourOpen(false);
+  }, []);
 
   const handleTripUpdated = useCallback(
     (nextPayload: TripHydratedPayload) => {
@@ -417,41 +440,56 @@ export default function TripWorkspacePage() {
             {/* Right Controls */}
             <div className="flex flex-wrap items-center gap-2">
               {trip.isDemo ? (
-                /* Demo Sandbox Switcher */
-                <div className="relative" title="Demo Sandbox: switch member perspectives">
-                  <label className="sr-only" htmlFor="active-member-select">
-                    Active member view
-                  </label>
-                  <div className="flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50/60 px-2.5 py-1.5 text-xs">
-                    <span className="hidden xl:inline rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-orange-800">
-                      Demo Sandbox
-                    </span>
-                    <span
-                      className="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
-                      style={{ backgroundColor: activeMember.avatarColor }}
-                    >
-                      {activeMember.name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <select
-                      id="active-member-select"
-                      value={activeMember.memberId}
-                      onChange={(e) => handleSwitchActiveMember(e.target.value)}
-                      className="bg-transparent pr-4 font-semibold text-indigo-950 focus:outline-none appearance-none cursor-pointer"
-                    >
-                      {trip.members.map((m) => (
-                        <option key={m.memberId} value={m.memberId}>
-                          {m.name} ({m.role === 'admin' ? 'Admin' : 'Member'}
-                          {!m.isActive ? ' · Left' : ''})
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none -ml-4" />
-                    {activeMember.role === 'admin' && (
-                      <span title="Trip Admin permissions">
-                        <Shield className="h-3.5 w-3.5 text-indigo-600 ml-1" />
+                /* Demo Sandbox Switcher + Tour Replay */
+                <div className="flex items-center gap-1.5">
+                  <div
+                    data-tour="demo-switcher"
+                    className="relative"
+                    title="Demo Sandbox: switch member perspectives"
+                  >
+                    <label className="sr-only" htmlFor="active-member-select">
+                      Active member view
+                    </label>
+                    <div className="flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50/60 px-2.5 py-1.5 text-xs">
+                      <span className="hidden xl:inline rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-orange-800">
+                        Demo Sandbox
                       </span>
-                    )}
+                      <span
+                        className="h-5 w-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
+                        style={{ backgroundColor: activeMember.avatarColor }}
+                      >
+                        {activeMember.name.slice(0, 1).toUpperCase()}
+                      </span>
+                      <select
+                        id="active-member-select"
+                        value={activeMember.memberId}
+                        onChange={(e) => handleSwitchActiveMember(e.target.value)}
+                        className="bg-transparent pr-4 font-semibold text-indigo-950 focus:outline-none appearance-none cursor-pointer"
+                      >
+                        {trip.members.map((m) => (
+                          <option key={m.memberId} value={m.memberId}>
+                            {m.name} ({m.role === 'admin' ? 'Admin' : 'Member'}
+                            {!m.isActive ? ' · Left' : ''})
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-400 pointer-events-none -ml-4" />
+                      {activeMember.role === 'admin' && (
+                        <span title="Trip Admin permissions">
+                          <Shield className="h-3.5 w-3.5 text-indigo-600 ml-1" />
+                        </span>
+                      )}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsTourOpen(true)}
+                    title="Replay Demo Walkthrough"
+                    className="inline-flex items-center gap-1 rounded-xl border border-orange-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-50 transition-colors"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Tour</span>
+                  </button>
                 </div>
               ) : (
                 /* Locked Authenticated Member Identity */
@@ -589,7 +627,7 @@ export default function TripWorkspacePage() {
       {/* Main Content */}
       <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 space-y-6">
         {/* Always-Visible Running Net Balances Strip (Section 4.4) */}
-        <section className="no-print">
+        <section data-tour="live-balances" className="no-print">
           <LiveBalancesBar
             balances={analytics.memberBalances}
             currency={trip.baseCurrency}
@@ -599,38 +637,44 @@ export default function TripWorkspacePage() {
 
         {/* Active Tab Workspace */}
         {activeTab === 'route' && (
-          <RoutePlannerTab
-            trip={trip}
-            activeMember={activeMember}
-            onTripUpdated={handleTripUpdated}
-            onToast={showToast}
-          />
+          <div data-tour="route-workspace">
+            <RoutePlannerTab
+              trip={trip}
+              activeMember={activeMember}
+              onTripUpdated={handleTripUpdated}
+              onToast={showToast}
+            />
+          </div>
         )}
 
         {activeTab === 'expenses' && (
-          <ExpensesTab
-            trip={trip}
-            expenses={expenses}
-            analytics={analytics}
-            activeMember={activeMember}
-            onTripUpdated={handleTripUpdated}
-            onToast={showToast}
-            openQuickAddSignal={quickAddSignal}
-          />
+          <div data-tour="expenses-workspace">
+            <ExpensesTab
+              trip={trip}
+              expenses={expenses}
+              analytics={analytics}
+              activeMember={activeMember}
+              onTripUpdated={handleTripUpdated}
+              onToast={showToast}
+              openQuickAddSignal={quickAddSignal}
+            />
+          </div>
         )}
 
         {activeTab === 'members' && (
-          <MembersTab
-            trip={trip}
-            activities={activities}
-            analytics={analytics}
-            activeMember={activeMember}
-            onTripUpdated={handleTripUpdated}
-            onOpenInvite={() => setIsInviteOpen(true)}
-            onSwitchActiveMember={handleSwitchActiveMember}
-            onNavigateToSettle={() => setActiveTab('analytics')}
-            onToast={showToast}
-          />
+          <div data-tour="members-workspace">
+            <MembersTab
+              trip={trip}
+              activities={activities}
+              analytics={analytics}
+              activeMember={activeMember}
+              onTripUpdated={handleTripUpdated}
+              onOpenInvite={() => setIsInviteOpen(true)}
+              onSwitchActiveMember={handleSwitchActiveMember}
+              onNavigateToSettle={() => setActiveTab('analytics')}
+              onToast={showToast}
+            />
+          </div>
         )}
 
         {activeTab === 'analytics' && (
@@ -709,6 +753,14 @@ export default function TripWorkspacePage() {
           </div>
         ))}
       </div>
+
+      {/* Once-Per-Device Demo Room Spotlight Tour */}
+      <DemoRoomTour
+        isOpen={Boolean(isTourOpen && trip.isDemo)}
+        tripName={trip.name}
+        onSelectTab={setActiveTab}
+        onClose={handleCloseTour}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { TripMember } from '../types/trip';
 
 const MEMBER_ID_PREFIX = 'tripsplit_member_';
 const RECENT_TRIPS_KEY = 'tripsplit_recent_trips';
+const DEMO_TOUR_SEEN_KEY = 'tripsplit_demo_tour_v1_seen';
 
 /**
  * Browser-safe localStorage helper to get stored member ID for a trip.
@@ -94,4 +95,28 @@ export function resolveActiveMember(members: TripMember[], preferredId: string |
 
   // Fallback to absolute first member
   return members[0];
+}
+
+/**
+ * Returns true if the visitor has already completed or skipped the Demo Room tour on this device.
+ */
+export function hasSeenDemoTour(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(DEMO_TOUR_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Marks the Demo Room tour as completed/skipped for this device.
+ */
+export function markDemoTourSeen(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DEMO_TOUR_SEEN_KEY, '1');
+  } catch {
+    // Ignore storage errors (e.g. private browsing / quota)
+  }
 }

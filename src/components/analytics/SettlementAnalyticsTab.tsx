@@ -371,13 +371,15 @@ export function SettlementAnalyticsTab({
       </section>
 
       {/* Optimal Settlement Plan */}
-      <SettlementPlanCard
-        trip={trip}
-        analytics={analytics}
-        activeMember={activeMember}
-        onTripUpdated={onTripUpdated}
-        onToast={onToast}
-      />
+      <div data-tour="settlement-plan">
+        <SettlementPlanCard
+          trip={trip}
+          analytics={analytics}
+          activeMember={activeMember}
+          onTripUpdated={onTripUpdated}
+          onToast={onToast}
+        />
+      </div>
 
       {/* Spending Visualizations */}
       <SpendingCharts analytics={analytics} currency={trip.baseCurrency} />

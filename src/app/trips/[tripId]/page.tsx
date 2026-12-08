@@ -171,7 +171,7 @@ export default function TripWorkspacePage() {
     }
   }, [showToast]);
 
-  // BroadcastChannel instant multi-tab sync + 2.5s server revision polling
+  // BroadcastChannel instant multi-tab sync + 5s server revision polling
   useEffect(() => {
     if (!payload?.trip.tripId) return;
     const canonicalId = payload.trip.tripId;
@@ -191,7 +191,7 @@ export default function TripWorkspacePage() {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         syncNow();
       }
-    }, 2500);
+    }, 5000);
 
     return () => {
       clearInterval(timer);

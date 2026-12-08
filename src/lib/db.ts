@@ -69,7 +69,13 @@ export async function connectToMongo(): Promise<Mongoose> {
     cache.lastError = null;
     cache.promise = mongoose
       .connect(uri, {
-        serverSelectionTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 8000,
+        connectTimeoutMS: 8000,
+        socketTimeoutMS: 30000,
+        maxPoolSize: 10,
+        minPoolSize: 1,
+        maxIdleTimeMS: 60000,
+        family: 4,
         bufferCommands: false,
       })
       .then((instance) => {

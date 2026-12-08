@@ -66,6 +66,11 @@ interface LocalDbState {
 
 declare global {
   // eslint-disable-next-line no-var
+  var __tripsplitMongoSeededPromise: Promise<void> | null | undefined;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
   var __tripsplitLocalMutexQueue: Promise<void> | undefined;
 }
 
@@ -412,108 +417,123 @@ export function stripUserPassword(user: StoredUserRecord): AuthUser {
  * configured persistence store. Idempotent and race-safe on cold starts.
  */
 export async function ensureSeeded(): Promise<void> {
-  const seed = buildDemoTripsData();
-
   if (isMongoConfigured()) {
-    await connectToMongo();
+    if (!globalThis.__tripsplitMongoSeededPromise) {
+      globalThis.__tripsplitMongoSeededPromise = (async () => {
+        try {
+          const seed = buildDemoTripsData();
+          await connectToMongo();
 
-    const ignoreDup = (err: unknown) => {
-      const code = (err as { code?: number })?.code;
-      if (code !== 11000) throw err;
-    };
-
-    const existingUsers = await UserModel.find(
-      { userId: { $in: seed.users.map((u) => u.userId) } },
-      { userId: 1, _id: 0 }
-    ).lean();
-    const existingUserIds = new Set(existingUsers.map((u) => u.userId));
-    for (const demoUser of seed.users) {
-      if (existingUserIds.has(demoUser.userId)) continue;
-      await UserModel.updateOne(
-        { userId: demoUser.userId },
-        { $setOnInsert: demoUser },
-        { upsert: true }
-      ).catch(ignoreDup);
-    }
-
-    const demoTripIds = seed.trips.map((t) => t.tripId);
-    const existing = await TripModel.find(
-      { tripId: { $in: demoTripIds } },
-      { tripId: 1, members: 1, inReviewTransferKeys: 1, _id: 0 }
-    ).lean();
-    const existingIds = new Set(existing.map((t) => t.tripId));
-    const missingIds = new Set(demoTripIds.filter((id) => !existingIds.has(id)));
-
-    // Backfill userId / username / upiId onto pre-existing demo trips in Atlas
-    for (const existingTrip of existing) {
-      const seedTrip = seed.trips.find((t) => t.tripId === existingTrip.tripId);
-      if (!seedTrip) continue;
-      const seedByMemberId = new Map(seedTrip.members.map((m) => [m.memberId, m]));
-      let changed = false;
-      const patchedMembers = (existingTrip.members ?? []).map((m) => {
-        const seedMember = seedByMemberId.get(m.memberId);
-        if (!seedMember) return m;
-        const nextUserId = m.userId ?? seedMember.userId ?? null;
-        const nextUsername = m.username ?? seedMember.username ?? null;
-        const nextUpi = m.upiId ?? seedMember.upiId ?? null;
-        if (
-          nextUserId !== (m.userId ?? null) ||
-          nextUsername !== (m.username ?? null) ||
-          nextUpi !== (m.upiId ?? null)
-        ) {
-          changed = true;
-          return {
-            ...m,
-            userId: nextUserId,
-            username: nextUsername,
-            upiId: nextUpi,
+          const ignoreDup = (err: unknown) => {
+            const code = (err as { code?: number })?.code;
+            if (code !== 11000) throw err;
           };
-        }
-        return m;
-      });
-      if (changed || existingTrip.inReviewTransferKeys === undefined) {
-        await TripModel.updateOne(
-          { tripId: existingTrip.tripId },
-          {
-            $set: {
-              members: patchedMembers,
-              inReviewTransferKeys: existingTrip.inReviewTransferKeys ?? [],
-            },
+
+          const demoTripIds = seed.trips.map((t) => t.tripId);
+          const [existingUsers, existing] = await Promise.all([
+            UserModel.find(
+              { userId: { $in: seed.users.map((u) => u.userId) } },
+              { userId: 1, _id: 0 }
+            ).lean(),
+            TripModel.find(
+              { tripId: { $in: demoTripIds } },
+              { tripId: 1, members: 1, inReviewTransferKeys: 1, _id: 0 }
+            ).lean(),
+          ]);
+
+          const existingUserIds = new Set(existingUsers.map((u) => u.userId));
+          for (const demoUser of seed.users) {
+            if (existingUserIds.has(demoUser.userId)) continue;
+            await UserModel.updateOne(
+              { userId: demoUser.userId },
+              { $setOnInsert: demoUser },
+              { upsert: true }
+            ).catch(ignoreDup);
           }
-        );
-      }
+
+          const existingIds = new Set(existing.map((t) => t.tripId));
+          const missingIds = new Set(demoTripIds.filter((id) => !existingIds.has(id)));
+
+          // Backfill userId / username / upiId onto pre-existing demo trips in Atlas
+          for (const existingTrip of existing) {
+            const seedTrip = seed.trips.find((t) => t.tripId === existingTrip.tripId);
+            if (!seedTrip) continue;
+            const seedByMemberId = new Map(seedTrip.members.map((m) => [m.memberId, m]));
+            let changed = false;
+            const patchedMembers = (existingTrip.members ?? []).map((m) => {
+              const seedMember = seedByMemberId.get(m.memberId);
+              if (!seedMember) return m;
+              const nextUserId = m.userId ?? seedMember.userId ?? null;
+              const nextUsername = m.username ?? seedMember.username ?? null;
+              const nextUpi = m.upiId ?? seedMember.upiId ?? null;
+              if (
+                nextUserId !== (m.userId ?? null) ||
+                nextUsername !== (m.username ?? null) ||
+                nextUpi !== (m.upiId ?? null)
+              ) {
+                changed = true;
+                return {
+                  ...m,
+                  userId: nextUserId,
+                  username: nextUsername,
+                  upiId: nextUpi,
+                };
+              }
+              return m;
+            });
+            if (changed || existingTrip.inReviewTransferKeys === undefined) {
+              await TripModel.updateOne(
+                { tripId: existingTrip.tripId },
+                {
+                  $set: {
+                    members: patchedMembers,
+                    inReviewTransferKeys: existingTrip.inReviewTransferKeys ?? [],
+                  },
+                }
+              );
+            }
+          }
+
+          if (missingIds.size === 0) {
+            return;
+          }
+
+          for (const trip of seed.trips) {
+            if (!missingIds.has(trip.tripId)) continue;
+            await TripModel.updateOne(
+              { tripId: trip.tripId },
+              { $setOnInsert: trip },
+              { upsert: true }
+            ).catch(ignoreDup);
+          }
+          for (const expense of seed.expenses) {
+            if (!missingIds.has(expense.tripId)) continue;
+            await ExpenseModel.updateOne(
+              { expenseId: expense.expenseId },
+              { $setOnInsert: expense },
+              { upsert: true }
+            ).catch(ignoreDup);
+          }
+          for (const activity of seed.activities) {
+            if (!missingIds.has(activity.tripId)) continue;
+            await ActivityModel.updateOne(
+              { activityId: activity.activityId },
+              { $setOnInsert: activity },
+              { upsert: true }
+            ).catch(ignoreDup);
+          }
+        } catch (err) {
+          globalThis.__tripsplitMongoSeededPromise = null;
+          throw err;
+        }
+      })();
     }
 
-    if (missingIds.size === 0) {
-      return;
-    }
-
-    for (const trip of seed.trips) {
-      if (!missingIds.has(trip.tripId)) continue;
-      await TripModel.updateOne(
-        { tripId: trip.tripId },
-        { $setOnInsert: trip },
-        { upsert: true }
-      ).catch(ignoreDup);
-    }
-    for (const expense of seed.expenses) {
-      if (!missingIds.has(expense.tripId)) continue;
-      await ExpenseModel.updateOne(
-        { expenseId: expense.expenseId },
-        { $setOnInsert: expense },
-        { upsert: true }
-      ).catch(ignoreDup);
-    }
-    for (const activity of seed.activities) {
-      if (!missingIds.has(activity.tripId)) continue;
-      await ActivityModel.updateOne(
-        { activityId: activity.activityId },
-        { $setOnInsert: activity },
-        { upsert: true }
-      ).catch(ignoreDup);
-    }
+    await globalThis.__tripsplitMongoSeededPromise;
     return;
   }
+
+  const seed = buildDemoTripsData();
 
   await withLocalMutex(async () => {
     const db = await readLocalDb();
@@ -807,24 +827,56 @@ export async function listTripSummaries(
 
   if (isMongoConfigured()) {
     await connectToMongo();
-    const [trips, expenseStats] = await Promise.all([
-      TripModel.find({ tripId: { $type: 'string' } }, { _id: 0 })
-        .sort({ updatedAt: -1 })
-        .lean(),
-      ExpenseModel.aggregate<{
-        _id: string;
-        count: number;
-        totalMinor: number;
-      }>([
-        {
-          $group: {
-            _id: '$tripId',
-            count: { $sum: 1 },
-            totalMinor: { $sum: '$amountMinor' },
-          },
-        },
-      ]),
-    ]);
+    const tripFilter: Record<string, unknown> = { tripId: { $type: 'string' } };
+    if (shouldFilterVisibility) {
+      if (viewerUserId) {
+        tripFilter.$or = [{ isDemo: true }, { 'members.userId': viewerUserId }];
+      } else {
+        tripFilter.isDemo = true;
+      }
+    }
+
+    const trips = await TripModel.find(tripFilter, {
+      _id: 0,
+      tripId: 1,
+      name: 1,
+      origin: 1,
+      destination: 1,
+      startDate: 1,
+      endDate: 1,
+      baseCurrency: 1,
+      joinCode: 1,
+      status: 1,
+      isDemo: 1,
+      demoSlug: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      'stops.stopId': 1,
+      'members.memberId': 1,
+      'members.userId': 1,
+      'members.role': 1,
+    })
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    const visibleTripIds = trips.map((t) => t.tripId);
+    const expenseStats =
+      visibleTripIds.length > 0
+        ? await ExpenseModel.aggregate<{
+            _id: string;
+            count: number;
+            totalMinor: number;
+          }>([
+            { $match: { tripId: { $in: visibleTripIds } } },
+            {
+              $group: {
+                _id: '$tripId',
+                count: { $sum: 1 },
+                totalMinor: { $sum: '$amountMinor' },
+              },
+            },
+          ])
+        : [];
 
     const statsMap = new Map(
       expenseStats.map((item) => [
@@ -833,41 +885,32 @@ export async function listTripSummaries(
       ])
     );
 
-    return trips
-      .filter((trip) => {
-        if (!shouldFilterVisibility) return true;
-        if (trip.isDemo) return true;
-        return Boolean(
-          viewerUserId &&
-            (trip.members ?? []).some((m) => m.userId === viewerUserId)
-        );
-      })
-      .map((trip) => {
-        const stats = statsMap.get(trip.tripId) ?? { count: 0, totalMinor: 0 };
-        const viewerMember = viewerUserId
-          ? (trip.members ?? []).find((m) => m.userId === viewerUserId)
-          : undefined;
-        return {
-          tripId: trip.tripId,
-          name: trip.name,
-          origin: trip.origin,
-          destination: trip.destination,
-          startDate: trip.startDate,
-          endDate: trip.endDate,
-          baseCurrency: trip.baseCurrency,
-          joinCode: trip.joinCode,
-          status: trip.status,
-          isDemo: trip.isDemo,
-          demoSlug: trip.demoSlug,
-          isMember: Boolean(viewerMember),
-          myRole: viewerMember?.role ?? null,
-          memberCount: (trip.members ?? []).length,
-          stopCount: (trip.stops ?? []).length,
-          expenseCount: stats.count,
-          totalTripCostMinor: stats.totalMinor,
-          updatedAt: trip.updatedAt ?? trip.createdAt,
-        };
-      });
+    return trips.map((trip) => {
+      const stats = statsMap.get(trip.tripId) ?? { count: 0, totalMinor: 0 };
+      const viewerMember = viewerUserId
+        ? (trip.members ?? []).find((m) => m.userId === viewerUserId)
+        : undefined;
+      return {
+        tripId: trip.tripId,
+        name: trip.name,
+        origin: trip.origin,
+        destination: trip.destination,
+        startDate: trip.startDate,
+        endDate: trip.endDate,
+        baseCurrency: trip.baseCurrency,
+        joinCode: trip.joinCode,
+        status: trip.status,
+        isDemo: trip.isDemo,
+        demoSlug: trip.demoSlug,
+        isMember: Boolean(viewerMember),
+        myRole: viewerMember?.role ?? null,
+        memberCount: (trip.members ?? []).length,
+        stopCount: (trip.stops ?? []).length,
+        expenseCount: stats.count,
+        totalTripCostMinor: stats.totalMinor,
+        updatedAt: trip.updatedAt ?? trip.createdAt,
+      };
+    });
   }
 
   return withLocalMutex(async () => {

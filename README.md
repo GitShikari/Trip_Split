@@ -92,6 +92,7 @@ Group trips rarely follow a static spreadsheet:
 ### Folder Overview
 ```text
 gdgsol/
+├── docs/screenshots/              # Real live web screenshots used in README Visual Preview
 ├── public/images/                 # Brand & editorial SVG illustrations (hero, logo, empty state, settlement)
 ├── src/
 │   ├── app/
@@ -254,6 +255,13 @@ Copy `.env.example` to `.env.local` before running locally:
 
 ## 8. Visual Preview
 
-| Route & Planning Experience | Settlement & Celebration Experience |
+All screenshots below are captured directly from the live production web app at **[trip-split-rust-nine.vercel.app](https://trip-split-rust-nine.vercel.app)**:
+
+| Feature | Live Web Screenshot |
 |---|---|
-| ![TripSplit Route & Journey](public/images/hero-journey.svg) | ![TripSplit Settlement Celebration](public/images/settlement-celebration.svg) |
+| **Trips Dashboard, Auth Header & Cloneable Demos (`RAJ2026`, `GOA2026`)** | ![TripSplit Home & Live Demos](docs/screenshots/01-home-dashboard.png) |
+| **Once-Per-Device Demo Spotlight Tour (`DemoRoomTour`) & Sandbox Switcher** | ![Demo Room Spotlight Tour](docs/screenshots/02-demo-spotlight-tour.png) |
+| **Multi-Stop Route Timeline, 8 Travel Modes & Live OSM/OSRM Map** | ![Multi-Stop Route & Live Map](docs/screenshots/03-route-and-live-map.png) |
+| **Shared Expense Ledger & Live Exact-Integer Balances Bar** | ![Shared Expenses & Live Balances](docs/screenshots/04-expenses-and-balances.png) |
+| **Member `@username` Cards, Synced UPI IDs & Debt-Clearance Exit Guard** | ![Members & Debt-Clearance Exit Guard](docs/screenshots/05-members-and-exit-guard.png) |
+| **Debtor-Only Pay via UPI, Two-Party Settlement Review & Spending Charts** | ![Two-Party UPI Settlement & Analytics](docs/screenshots/06-settlement-upi-review.png) |
